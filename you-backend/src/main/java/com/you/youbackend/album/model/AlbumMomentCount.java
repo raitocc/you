@@ -7,4 +7,7 @@ import java.util.UUID;
  * @param albumId 时光 ID
  * @param momentCount 当前有效本人瞬间数量
  */
-public record AlbumMomentCount(UUID albumId, long momentCount) {}
+public record AlbumMomentCount(
+        UUID albumId,
+        long momentCount
+) { }

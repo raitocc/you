@@ -93,7 +93,7 @@ public class RelatedFeedService {
                 ? List.of() : albumMapper.selectByIds(albumIds);
         // 通过瞬间服务，把 Moment 对象组装为 MomentSummaryResponse 对象，建立 Map(瞬间 ID：瞬间概要) 的映射
         Map<UUID, MomentSummaryResponse> momentSummaries =
-                momentService.loadSummaries(moments).stream()
+                momentService.convertToSummaryResponse(moments).stream()
                         .collect(Collectors.toMap(
                                 MomentSummaryResponse::id, Function.identity() // 表示对象本身
                         ));
@@ -101,7 +101,7 @@ public class RelatedFeedService {
         // 3.组装 RelatedFeedResponse 对象列表
         // 通过时光服务，把 Album 对象组装为 AlbumSummaryResponse 对象，建立 Map(时光 ID：时光概要) 的映射
         Map<UUID, AlbumSummaryResponse> albumSummaries =
-                albumService.loadSummaries(albums).stream()
+                albumService.convertToSummaryResponse(albums).stream()
                         .collect(Collectors.toMap(
                                 AlbumSummaryResponse::id, Function.identity() // 表示对象本身
                         ));
