@@ -1,111 +1,394 @@
 # YOU 后端开发约定
 
-本文约束开发与重构中的设计选择、编码方式和协作边界，适用于人工与 AI。具体业务规则、接口字段和组件接入方式由对应文档说明；技术版本以依赖配置为准。
+## 全局规范
 
-## 1. 开发优先级
+- 尽量不用 `var`，显式写类型（类名真的很长或一眼可推断才豁免）
+- 一族动词只干一种事（get* / validate* / convertTo* / select*）
+- 框架、架构或上游已经保证的条件，不在业务层再查一遍（例如：认证上下文里的账号必然有效；已鉴权的有效成员关系必然挂在未解散的组织上）。
+- 抽出的方法按语义命名、按照约定的“注释规范”写注释，考虑其他调用方也会用；只有一个调用者，不通用的方法，不用单独抽离。
+- 调用方变量名与被调参数名一致（例如上游 `actorUserId`，下游参数就叫 `actorUserId`）。
+- 同一性质的字段全库同一类型：时间点一律 `Instant`（UTC 语义），标识一律 `UUID`。
+- 返回无上限的 list 的接口一律分页。
+- 遇到模糊的问题优先中断询问用户，不要自行假定推断。
 
-遇到方案取舍时，按以下顺序判断：
+## 注释规范
 
-| 优先级 | 目标 | 判断标准 |
-| --- | --- | --- |
-| 1 | 需求与契约明确 | 清楚要解决什么问题，关键规则和接口语义一致；存在冲突先与用户确认 |
-| 2 | 业务正确并跑通 | 完成当前范围内的完整流程，必要校验、权限和数据一致性正确 |
-| 3 | 可读性与规范一致 | 主流程清楚、类型明确、职责合理，注释、日志和错误处理符合约定 |
-| 4 | 可维护与合理复用 | 集中重复概念和规则，依赖关系清楚，修改影响可控 |
-| 5 | 复杂场景管理 | 根据已知问题处理并发、重试、兼容和扩展，机制与实际需要相称 |
-| 6 | 性能与资源优化 | 根据实际规模、测量或明确瓶颈优化查询、批处理和资源使用 |
+原则：大白话写全——输入输出、干了啥、副作用、抛异常、注意事项都要说清；不写官样长文，不说谎。
 
-这是设计投入和方案取舍的顺序。编码规范随功能一起落实；当前业务必需的一致性、并发正确性和已知性能约束属于“业务正确”，随主流程解决。未来可能出现的复杂场景可以后置，明显的重复查询和无效读写应在实现时避免。
+## 日志
 
-## 2. 执行边界
+## Controller
 
-- **先理清业务流程。** 编码计划说明输入、执行步骤、数据读写和返回结果，再据此确定实现结构。
-- **疑问与歧义先指出。** 需求、代码或文档存在歧义、不一致及关键语义缺失时，说明问题、影响、可选方案和建议；涉及业务语义或接口契约的结论确认后再实现，其他独立工作继续推进。常规实现选择自行处理。
-- **规则有依据。** 业务行为、权限、数据迁移和兼容需求以已确认的要求为准。新增规则或改变接口契约，先说明并取得确认。
-- **复杂度有理由。** 增加锁、版本控制、任务机制、分层、依赖或运行环境时，说明当前问题与必要性，选择满足需求的简单方案。
-- **修改有范围。** 围绕当前业务及必要的共用代码调整，保留无关本地改动，使 diff 容易审查。
-- **错误约定先纠正。** 避免通过隐式转换、兼容分支、复杂查询或兜底行为掩盖需求和契约问题。
-- **契约变更可追踪。** 说明调用方和文档的联动范围，在授权范围内同步修改；未完成的关联工作在对应位置明确记录。
+**职责**：只做两件事——接口定义 + 调用 Service。 不涉及具体业务逻辑。
 
-## 3. 模块与分层
+**命名**：方法名跟随 Service 公开方法（service 叫 `browseMyCircles`，controller 就叫 `browseMyCircles`）。
 
-- 按业务组织模块，模块内部按实际职责分层，目录随需要建立。
-- Controller 接收请求、触发校验、委托业务并返回响应；消息入口负责解析消息和委托处理。
-- Service 负责业务判断、流程编排、业务权限和事务；Mapper 负责查询条件、存在性判断及数据库读写。
-- RedisService 封装 Key、Redis 命令及存储读写，业务 Service 编排业务规则与流程；类名体现用途与 Redis，目录沿用现有组织方式。
-- 持久化实体、业务模型、请求和响应各自表达明确用途，接口使用独立的请求、响应类型。
-- 依赖通过构造器注入，依赖字段保持不可变。接口和额外分层由实际抽象需求决定。
-- 优先复用现有依赖、公共能力和框架惯用机制，实现与实际依赖版本兼容。
-- **先看已有实现，再写新代码。** 开发前查阅项目中已有的同类接口、业务方法和模型，沿用其命名、分层、调用方式、注释及格式，避免另起一套代码风格。已有实现与约定冲突或存在明显问题时，先指出，再确定写法。
+**注释**：方法一行 javadoc 说行为与边界；OpenAPI 注解当文档，`@Operation` 描述实际行为，不写 operationId。
 
-## 4. 业务方法与复用
+**规则**：
 
-- **主方法编排，辅助方法实现。** 公共业务入口按顺序表达业务动作，辅助方法各自完成明确职责；拆分应减少理解成本，避免仅将复杂代码搬到多个方法。
-- **数据沿流程推进。** 按获取、筛选、补齐资料、转换响应等步骤处理数据，明确各阶段已保证的条件，减少来回反查和重复判断。
-- **保持抽象层次一致。** 主流程避免同时混入业务动作、成片字段赋值和底层循环；方法名称应直接说明用途与行为。
-- **集中重复概念。** 多处使用且语义一致的模型、值对象和字段组合抽为独立类型，避免请求依赖响应、一个请求借用另一个请求的内部类型。
-- **集中重复规则。** 重复业务逻辑抽为方法，共用字段校验封装为校验注解，固定取值和业务限制使用枚举、常量等明确表达。
-- **复用服从语义。** 行为不同的流程保留各自职责，避免为了共用代码让某个流程承担无关逻辑。
-- **抽取降低理解成本。** 参数过多时先检查职责；仅为合并几行代码而增加接口、包装类型和多层传递，通常应重新考虑。允许少量直观重复。
-- 公共方法与私有辅助方法分区组织，相关方法相邻；校验和整理步骤明确，构造方法只负责构造。
+- 类注解顺序：javadoc → `@SecurityRequirement` → `@Tag` → `@RestController` → `@RequestMapping` → 类级 `@ApiResponse`（全接口一致的公共错误） → `@RequiredArgsConstructor`
+- 方法注解顺序：javadoc → `@Operation` → `@ApiResponse`（本方法特有错误） → `@Parameters`（游标查询参数） → mapping
+- path 里的 UUID 一律 `@UUIDv7`
 
-## 5. 类型与校验
+**示例：**
 
-- 请求、响应统一采用 `Request`、`Response` 后缀；实体、通用摘要与场景信息按用途建模。固定结构使用模型，真正动态的键值数据使用 Map。
-- 响应转换方法只使用已加载的数据完成映射，数据库查询和外部调用在业务流程中明确表达。
-- 字段使用符合语义的类型，例如标识使用 UUID、时间点使用 Instant，转换优先交给框架；具体格式和范围由接口契约决定。
-- 必填、长度、范围和固定取值等基础校验在请求边界声明，嵌套对象和集合元素一并校验。
-- 跨字段关系、资源归属、操作权限和状态有效性在业务层校验；已由框架、类型系统或上游保证的条件避免重复检查。
-- 经常使用的专门校验规则封装为自定义注解和校验器，优先组合现有约束，并说明关联方式、参数含义和校验边界。
-- 映射优先沿用框架默认行为与全局配置；自定义转换和历史兼容须有明确需求依据。
-- 更新接口明确全量或局部语义，分别定义字段缺失、null 和空集合的含义，并与实际实现一致。
+```java
+    @Operation(summary = "手动创建时光")
+    @ApiResponse(responseCode = "201", description = "创建成功")
+    @ApiResponse(responseCode = "400", description = "名称、介绍、封面或瞬间无效")
+    @ApiResponse(responseCode = "401", description = "登录凭证缺失、无效或已失效")
+    @ResponseStatus(HttpStatus.CREATED)
+    @PostMapping(consumes = MediaType.APPLICATION_JSON_VALUE)
+    public Result<AlbumDetailedResponse> createAlbum(
+            @Valid
+            @RequestBody
+            CreateAlbumRequest request,
 
-## 6. 数据库与事务
+            @RequestAttribute(JwtAuthFilter.CURRENT_USER_ID)
+            UUID userId) {
+        return Result.ok(albumService.createAlbum(request, userId));
+    }
+```
 
-- 数据访问集中在 Mapper，Service 编排业务，不直接展开查询条件和持久化细节。
-- 数据类型映射、审计字段和删除行为沿用统一约定，复用全局配置；自定义 SQL 同样遵守相关规则。
-- 框架查询与自定义 SQL 按表达清晰程度选择。复杂操作说明业务意图、筛选范围、更新行为和返回结果。
-- 不同查询意图优先拆为独立 Mapper 方法，由 Service 分流；SQL 按业务意图清晰排版，避免为合并查询引入复杂的 XML 动态标签。
-- 查询结果使用含义明确的类型。只查询部分字段时说明结果范围，避免将其当作完整实体继续处理。
-- 更新明确哪些字段修改、保留或清空，并确认持久化框架能正确表达这些语义。
-- 关联维护按实际业务选择实现，明确新增、移除、恢复等行为及对原资源的影响，保证业务规则和唯一约束一致。
-- 需要共同成功或失败的写操作纳入同一事务，在业务入口明确事务边界，确保框架事务机制实际生效。
-- 锁、隔离级别和其他并发措施针对已明确的问题选择，说明要保证的业务结果和代价，不要擅自引入复杂的假想问题。
-- 避免循环查询和明显重复读写；批量处理兼顾数据规模、可读性和实现成本。
-- 结构变更通过迁移管理，已执行迁移保持原样；历史数据处理先明确范围和方案。
+## service
 
-## 7. 响应、认证与异常
+**职责**：业务判断、流程编排、业务权限、事务边界；被 Controller 直接调用的公开方法承担主业务流程。
 
-- 同类接口沿用统一响应结构和错误处理方式，请求校验失败、业务失败与正常响应均符合已确认的契约。
-- 数据缺失等边界行为尚未约定时，先询问如何处理，确认后再实现；不得自行决定跳过、隐藏、返回空值、填默认值或抛出异常。
-- 可预期业务失败通过统一业务异常的工厂方法构造，集中状态映射和共用错误定义，具体业务提供明确提示。
-- 异常由统一处理入口转换为响应，HTTP 状态与响应体语义一致；包装底层异常时保留原因。
-- 已验证身份通过统一认证上下文传递，业务权限在业务层判断，避免各接口重复解析凭证。
-- 接口文档中的认证声明与实际访问控制一致；文档注解负责描述，访问控制由认证与权限逻辑执行。
-- 请求、消息和后台任务沿用各自执行入口的错误处理机制；重试、幂等和失败处理按实际业务明确。
+**命名**：
 
-## 8. 注释、日志与配置
+- `get*` 鉴权并返回实体
+- `validate*` 校验、鉴权等，无返回值
+- `convertTo*` 组装响应体
+- `browse*` 分页浏览
+- 不允许方法承担多个职责，保持单一职责
 
-- 实体字段、业务模型和枚举取值添加中文含义；请求响应说明类型、单位、必填、可空及特殊值语义。
-- 接口提供简洁 JavaDoc 和文档注解，描述实际行为；公共业务方法交代流程、校验、事务和副作用。
-- 私有方法说明用途、参数、返回值和调用前提；复杂 SQL、自定义注解和校验器解释关键原理。说明深度与复杂度相称。
-- 方法体内也要添加中文业务步骤注释，覆盖公共业务入口和私有辅助方法；按执行顺序说明校验、权限判断、数据读写和响应组装等业务步骤，多步骤流程可编号，简单方法简要说明业务意图，避免逐行复述代码。
-- 注释补充业务原因、执行前提和特殊分支的依据，命名与代码结构直接表达动作；先理顺代码，再用注释说明关键关系。
-- Redis 相关注释说明 Key 的组成、数据含义、读写方式与生命周期；区分整个 Key 和集合成员的失效，交代续期、过期及清理的关系。
-- 使用参数化日志，沿用现有日志框架和默认格式。重要写操作使用 INFO，高频查询和重复操作使用 DEBUG，需要关注的业务拒绝使用 WARN，系统故障使用 ERROR。
-- 日志包含必要的业务标识、结果、数量和原因，同一故障避免层层重复记录；事务内写入日志与最终提交结果区分表述。
-- 密码、完整凭证、临时访问密钥和私人正文不写入日志，异常信息同样检查敏感内容。
-- 环境连接信息使用配置，固定规则和名称集中为常量。配置保持直接，避免无实际需要的大量环境变量或额外环境。
-- 设备和部署差异通过配置处理，业务逻辑避免针对单个开发环境特调。
-- TODO 写在具体位置并描述明确动作，完成后清理；用户明确保留的事项继续保留。
+**注释**：每个方法（含私有）写契约 javadoc，大白话写全输入输出、干了啥、副作用、抛异常、注意事项都要说清；不写官样长文；方法动手前先写 `// 1. // 2. // 3.` 大白话步骤注释，不能假定读者读过代码，再写代码，步骤注释保留。
 
-## 9. 交付检查
+**规则**：
 
-1. 业务流程完整且符合已确认的规则，重要边界和失败行为明确。
-2. 主方法清晰，类型、职责、依赖、注释和日志符合约定。
-3. 代码与接口文档一致，契约联动和暂缓工作明确记录。
-4. 按改动选择编译、单元测试或实际联调，验证关键行为，避免无关验证和机械复刻实现的测试。
-5. 如实报告修改、验证范围和未验证项，区分单元测试与外部组件联调。
-6. 检查 diff，询问其他改动。提交消息使用中文规范前缀说明实际变化，提交与推送按用户指令执行。
+- 组装响应一律单独提取为 `convertTo*` 方法，批量查询避免 N+1 问题。
 
-组件用法：[Spring MVC](help/SpringMVC快速上手.md)、[MyBatis-Plus](help/MyBatis-Plus快速上手.md)、[数据库连接](help/数据库连接与实操.md)、[Scalar](help/Scalar快速上手.md)、[Flyway](help/Flyway快速上手.md)、[RustFS](help/RustFS快速上手.md)、[JWT](help/JWT认证与退出登录.md)、[RabbitMQ](help/RabbitMQ快速上手.md)。文档编写遵循[文档写作规范](文档写作规范.md)。
+- 分页查询直接写在主业务方法中，不作为独立的方法。
+
+- 方法排序：被其他模块/入口调用的公开方法在前，内部辅助在后，写一条分割线。
+
+  ```java
+      // ==================================================
+      // 以上：user / moment / album 与 media 入口使用的公开方法
+      // --------------------------------------------------
+      // 以下：内部辅助方法
+      // ==================================================
+  ```
+
+- 尽量不持有其他模块的 Mapper。
+
+**示例：**
+
+```java
+    /**
+     * 分页浏览本人时光列表：按创建时间、ID 倒序查一页多一条，批量补数量和封面。
+     *
+     * <p>流程：查一页多一条 → 空页直接返回 → 本页批量签封面、数有效关联（没关联算 0）→ 组装卡片 → 多的那条只判断下一页，游标取本页最后一条。
+     * 只读事务，无副作用。</p>
+     *
+     * @param userId  当前登录用户 ID，只查本人的有效时光
+     * @param request 已校验分页请求；游标为空表示首屏
+     * @return 卡片列表和下一页游标，末页游标为 null
+     */
+    @Transactional(readOnly = true)
+    public ResultPage<AlbumSummaryResponse, AlbumListCursor> browseAlbums(UUID userId, PageRequest<AlbumListCursor> request) {
+        // 1. 通过游标拿到数据库的 album 实体
+        AlbumListCursor cursor = request.cursor();
+        Instant cursorTime = (cursor == null) ? null : cursor.createdAt();
+        UUID cursorId = (cursor == null) ? null : cursor.id();
+        List<Album> rows = albumMapper.selectPageAfterCursor(userId, cursorTime, cursorId, request.limit() + 1);
+        // 2. 空集合直接返回
+        if (rows.isEmpty()) {
+            return ResultPage.empty();
+        }
+        // 3. 将 Album 对象转换为 AlbumSummaryResponse对象
+        List<Album> page = rows.subList(0, Math.min(rows.size(), request.limit()));
+        List<AlbumSummaryResponse> albumSummaryResponses = convertToSummaryResponse(page);
+        // 4. 构造响应
+        boolean hasMore = rows.size() > request.limit();
+        log.debug("浏览本人时光，userId={}，albumCount={}，hasMore={}", userId, albumSummaryResponses.size(), hasMore);
+        return ResultPage.toResultPage(
+                albumSummaryResponses,
+                hasMore,
+                last -> new AlbumListCursor(last.createdAt(), last.id())
+        );
+    }
+```
+
+## mapper
+
+**职责**：查询条件、存在性判断、数据库读写。
+
+**命名**：By* 谓词式（例如 `selectByInviteCode` / `updateContentById` / `deleteByCircleIdAndCreatorUserId` / `existsByXxxAndYyy` / `selectIncludingDeletedById` / `selectPageAfterCursorByXxx`）；
+
+**注释**：说清查询意图、筛选范围、返回结果；复杂 SQL 说明业务意图。
+
+**规则**：
+
+- MP wrapper/ew 优先；不同查询意图拆独立方法，由 Service 分流，不为合并查询引入复杂 XML 动态标签。
+- 按 ID 分组的批量查询，请求过的每个 ID 都要有 key：查到几条放几条，一条都没查到就放空列表，不许缺键。这样调用方 `map.get(id)` 不用判 null。
+- 逻辑删除交给全局机制，自己不处理逻辑删除。
+
+**示例：**
+
+```java
+    /**
+     * 批量数多个时光的有效关联数，只返回有关联的时光（GROUP BY 没行就没记录）。
+     *
+     * @param albumIds 时光 ID 集合
+     * @return 时光 ID → 有效关联数，不含数量为 0 的时光；需要全量用补零版 countMomentsByAlbumIds
+     */
+    @Select("""
+            <script>
+            SELECT album_id AS albumId, COUNT(*) AS momentCount
+            FROM album_moment
+            WHERE deleted_at IS NULL
+              AND album_id IN
+              <foreach collection="albumIds" item="id" open="(" separator="," close=")">
+                  #{id}
+              </foreach>
+            GROUP BY album_id
+            </script>
+            """)
+    List<AlbumMomentCount> selectMomentCountsByAlbumIds(
+            @Param("albumIds") List<UUID> albumIds);
+
+
+    /**
+     * 批量数多个时光的有效关联数，没关联的补 0，调用方免判缺项。
+     *
+     * @param albumIds 时光 ID 集合
+     * @return 时光 ID → 有效关联数的映射，入参里每个 ID 都有值
+     */
+    default Map<UUID, Long> countMomentsByAlbumIds(List<UUID> albumIds) {
+        Map<UUID, Long> counts = new HashMap<>();
+        if (albumIds.isEmpty()) {
+            return counts;
+        }
+
+        for (UUID albumId : albumIds) {
+            counts.put(albumId, 0L);
+        }
+        for (AlbumMomentCount row : selectMomentCountsByAlbumIds(albumIds)) {
+            counts.put(row.albumId(), row.momentCount());
+        }
+        return counts;
+    }
+```
+
+## request
+
+**职责**：只有真正对外的请求才进 request 包，一律用 record。
+
+**命名**：后缀一律 `Request`；名字跟随用例动词 + 对象（例如 `AddAlbumMomentsRequest` = 批量添加瞬间）。
+
+**注释**：
+
+- 不写 javadoc，`@Schema` 就是说明。
+- 类上一条 `@Schema(description = "…")`，一句话说这是什么请求。
+- 每个字段一条 `@Schema(description = "…")`，说清三样：字段是什么、必填还是可空（null 表示什么）、有没有特殊约定（比如"重复 ID 合并"）。
+
+**规则**：
+
+- 必填字段加 `requiredMode = Schema.RequiredMode.REQUIRED`；可空字段加 `nullable = true`，并在 description 里写清 null 的含义。
+- 校验都写在字段上，集合里的元素也要校验（写在泛型上，比如 `List<@NotNull UUID>`）。
+- 每个校验注解带 `message`，给用户看的中文提示，直接说缺什么（"请至少选择一个瞬间"）。
+- 字段上的注解从上到下：`@Schema` → 校验注解 → 类型。
+- 多个字段之间空一行。
+- 分页使用 @PageRequest
+
+**示例：**
+
+```java
+@Schema(description = "批量添加瞬间请求")
+public record AddAlbumMomentsRequest(
+        @Schema(description = "待添加的瞬间 ID，至少一项，重复 ID 合并",
+                requiredMode = Schema.RequiredMode.REQUIRED)
+        @NotEmpty(message = "请至少选择一个瞬间")
+        List<@NotNull(message = "瞬间 ID 不能为空") UUID> momentIds
+) {}
+```
+
+## response
+
+**职责**：response 包只放对外的响应体，用 record，一个接口一套返回。
+
+**命名**：类名以 `Response` 结尾。列表项和详情成对起名：`XxxSummaryResponse` 是列表里的一项（摘要），`XxxDetailedResponse` 是单条详情。
+
+**注释**：
+
+- 不写 javadoc，`@Schema` 就是说明。
+- 类上一条 `@Schema(description = "…")`，一句话说这是什么响应。
+- 每个字段一条 `@Schema(description = "…")`，说清三样：字段是什么、可不可空（null 表示什么）、有没有单位或特殊值（比如失效返回 null）。
+
+**规则**：
+
+- 不塞数量不定的大列表，使用独立的分页接口。
+- 返回列表的接口一律分页，分页返回统一用 `Result<ResultPage<Item, Cursor>>`。
+- 可空字段加 `nullable = true`，并在 description 里写清 null 的含义。
+- 多个字段之间空一行。
+
+```java
+@Schema(description = "圈子列表项")
+public record CircleSummaryResponse(
+        @Schema(description = "圈子 ID")
+        UUID id,
+
+        @Schema(description = "名称")
+        String name,
+
+        @Schema(description = "头像地址，未设置或失效时为 null", nullable = true)
+        String avatarUrl
+) {}
+
+@Schema(description = "圈子详情")
+public record CircleDetailedResponse(
+        @Schema(description = "圈子 ID")
+        UUID id,
+
+        @Schema(description = "名称")
+        String name,
+
+        @Schema(description = "创建者用户 ID")
+        UUID creatorUserId,
+
+        @Schema(description = "有效成员数，成员列表走独立分页接口，这里不返回")
+        long memberCount
+) {}
+```
+
+## entity
+
+**职责**：
+
+- entity 包只放和数据库表一一对应的持久化类，一张表一个类。
+
+**命名**：
+
+- 类名、字段名跟表走：表 `circle_member` 对应类 `CircleMember`，列 `owner_user_id` 对应字段 `ownerUserId`。
+- 类上写 `@TableName`，主键写 `@TableId` 并定清来源（`IdType.INPUT` 表示不用自增，ID 由服务端生成后带进来）。
+
+**注释**：
+
+- 类写一到两行 javadoc：这是什么关系，加存取上的讲究（唯一索引约束、软删可恢复这类）。
+- 每个字段一行 javadoc，写清中文含义；有讲究的写在后面：谁生成的 ID、UTC 和精度、null 表示什么、默认值谁给。
+
+**规则**：
+
+- 时间一律 `Instant`，标识一律 `UUID`；审计字段（createdAt、updatedAt）和软删字段（deletedAt）全库同名同语义。
+- 用 Lombok `@Getter`/`@Setter`，不手写存取方法。
+
+**示例**：
+
+```java
+/** 时光与瞬间的关联，同一时光内的瞬间由唯一索引约束。 */
+@Getter
+@Setter
+@TableName("album_moment")
+public class AlbumMoment {
+    /** 关联 ID，服务端生成的 UUIDv7。 */
+    @TableId(type = IdType.INPUT)
+    private UUID id;
+    /** 时光 ID。 */
+    private UUID albumId;
+    /** 瞬间 ID。 */
+    private UUID momentId;
+    /** 创建时间，UTC。 */
+    private Instant createdAt;
+    /** 最后修改时间，UTC。 */
+    private Instant updatedAt;
+    /** 移出时间，UTC；null 表示关联有效。 */
+    private Instant deletedAt;
+}
+```
+
+## model
+
+**职责**：
+
+- model 包放分层之间传递的数据形状：翻页游标、查询投影、事件快照、内部 DTO，以及代码里用到的常量和枚举。会出现在接口文档里的类型叫对外型，只在后端内部流转的叫对内型。
+- 对内型多个文件用到的才进 model；只有一个类用的，直接写成那个类的内部类，不占包。
+
+**命名**：
+
+- 游标 XxxCursor：名字跟被翻页的业务对象走，收尾词一般就 List；翻的是具体业务内容物时，内容物写进名字（GatheringMemberListCursor、AlbumMomentListCursor）。
+- 查询投影：计数 XxxCount，名字写清统计对象和统计内容（AlbumMomentListCursor= 时光的瞬间数）；行投影 XxxRow。
+- 事件快照跟事件语义起名（CircleSharedContent）；共用子对象和其他内部模型按内容起名（MomentLocation、AccessTokenClaims）。
+- 枚举：类名名词，取值一律大写（HAPPY、ONGOING）；跨模块共用的放 common/enumeration，单模块的放 model。
+
+**注释**：
+
+- 对外型两份都写：类 javadoc（摘要一行 + 使用讲究）和类/字段 @Schema。两份不重复注释，字段含义在schema中写清楚；使用方法写 javadoc，不塞进 @Schema 描述。
+- 对内型只写 javadoc：record 摘要 + @param，字段是什么意思，有没有啥讲究
+
+**规则**：
+
+- 字段上的注解从上到下：@Schema → 校验注解 → 类型。
+- 首选用 record
+
+**示例**：
+
+对外型：
+
+```java
+/**
+ * 瞬间地点，供创建请求、修改请求、业务处理和详情响应共同使用。
+ *
+ * <p>请求通过 @Valid 级联校验坐标范围和文本长度，业务层负责检查经纬度成对填写并统一精度。</p>
+ *
+ * @param latitude 纬度，可空；提供时须同时提供经度
+ * @param longitude 经度，可空；提供时须同时提供纬度
+ * ……
+ */
+@Schema(description = "瞬间地点，支持经纬度、地名和详细地址")
+public record MomentLocation(
+        @Schema(description = "纬度，与经度成对填写", example = "31.2304")
+        @DecimalMin(value = "-90", message = "纬度不能小于 -90")
+        @DecimalMax(value = "90", message = "纬度不能大于 90")
+        BigDecimal latitude,
+        ……
+) {}
+```
+
+内部型：
+
+```java
+/**
+ * 本页时光的分组统计结果，仅用于查询映射，不是持久化实体。
+ * @param albumId 时光 ID
+ * @param momentCount 当前有效本人瞬间数量
+ */
+public record AlbumMomentCount(
+    UUID albumId, 
+    long momentCount
+) {}
+```
+
+## common
+
+**职责**：common 放各业务共用的杂项支撑：工具类、异常、TypeHandler、配置类、参数解析器、校验器。
+
+**命名**：类名说清是什么就行。
+
+**注释**：类一两行、方法一条，写清是干什么的：工具类的方法写清做什么、入参出参是什么、什么情况返回 null；异常类写清什么场景抛、工厂方法各自对应什么状态和错误码；TypeHandler、校验器、参数解析器写清转换或校验的规则；配置类的每个 Bean 写清配的是什么。
+
+## 日志
+
+统一用 @Log4j2。
+
+**debug：**客户端的普通错和查询过程——输入校验失败、状态边界拒绝（同行已结束这种）、ID/用户名冲突、查询浏览轨迹、命中没命中、幂等跳过。响应里已经带了错误码，日志只留痕，生产不打。
+
+**info：**成功的关键业务记录——写库完成（"已写入…"）、登录注册成功这类状态变化。
+
+**warn：**要人留意但不是故障——登录失败、鉴权/权限拒绝这类安全事件、数据不一致苗头（带有效凭据却查无此人）、异常输入被忽略、上传检查不通过。
+
+**error：**服务端的错——数据不一致、前置约定被违反、上游调用失败、没预料到的异常。必须把异常对象传进参数列表带堆栈；返回值已经能表达错误的不打 error。
+
+**消息格式：**「动作或结果，key={}，key={}，reason=xxx」，用参数占位，不拼字符串。
+

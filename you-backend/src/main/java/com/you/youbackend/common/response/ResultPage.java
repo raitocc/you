@@ -1,7 +1,5 @@
 package com.you.youbackend.common.response;
 
-import com.you.youbackend.moment.model.MomentFeedCursor;
-import com.you.youbackend.moment.response.MomentSummaryResponse;
 import io.swagger.v3.oas.annotations.media.Schema;
 
 import java.util.List;
