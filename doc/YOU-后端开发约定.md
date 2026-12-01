@@ -4,11 +4,11 @@
 
 - 尽量不用 `var`，显式写类型（类名真的很长或一眼可推断才豁免）
 - 一族动词只干一种事（get* / validate* / convertTo* / select*）
-- 框架、架构或上游已经保证的条件，不在业务层再查一遍（例如：认证上下文里的账号必然有效；已鉴权的有效成员关系必然挂在未解散的组织上）。
+- 框架、架构或上游已保证的条件直接复用，例如上游已确认同行未解散且当前用户是有效成员，下游无需重复校验。
 - 抽出的方法按语义命名、按照约定的“注释规范”写注释，考虑其他调用方也会用；只有一个调用者，不通用的方法，不用单独抽离。
 - 调用方变量名与被调参数名一致（例如上游 `actorUserId`，下游参数就叫 `actorUserId`）。
 - 同一性质的字段全库同一类型：时间点一律 `Instant`（UTC 语义），标识一律 `UUID`。
-- 返回无上限的 list 的接口一律分页。
+- 结果数量没有业务上限的列表必须分页。有明确上限的列表可以一次返回。
 - 遇到模糊的问题优先中断询问用户，不要自行假定推断。
 
 ## 注释规范
@@ -242,8 +242,8 @@ public record AddAlbumMomentsRequest(
 
 **规则**：
 
-- 不塞数量不定的大列表，使用独立的分页接口。
-- 返回列表的接口一律分页，分页返回统一用 `Result<ResultPage<Item, Cursor>>`。
+- 详情中的无上限列表使用独立的分页接口。
+- 分页响应统一用 `Result<ResultPage<Item, Cursor>>`。
 - 可空字段加 `nullable = true`，并在 description 里写清 null 的含义。
 - 多个字段之间空一行。
 
@@ -331,7 +331,7 @@ public class AlbumMoment {
 **命名**：
 
 - 游标 XxxCursor：名字跟被翻页的业务对象走，收尾词一般就 List；翻的是具体业务内容物时，内容物写进名字（GatheringMemberListCursor、AlbumMomentListCursor）。
-- 查询投影：计数 XxxCount，名字写清统计对象和统计内容（AlbumMomentListCursor= 时光的瞬间数）；行投影 XxxRow。
+- 查询投影：计数 XxxCount，名字写清统计对象和统计内容（AlbumMomentListCount= 时光的瞬间数）；行投影 XxxRow。
 - 事件快照跟事件语义起名（CircleSharedContent）；共用子对象和其他内部模型按内容起名（MomentLocation、AccessTokenClaims）。
 - 枚举：类名名词，取值一律大写（HAPPY、ONGOING）；跨模块共用的放 common/enumeration，单模块的放 model。
 
