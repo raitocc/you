@@ -69,5 +69,8 @@ public record CreateMomentRequest(
     public CreateMomentRequest {
         imageFileIds = imageFileIds == null ? new ArrayList<>() : imageFileIds;
         tags = tags == null ? new ArrayList<>() : tags;
+        if (body != null && body.isBlank()) {
+            body = null;
+        }
     }
 }

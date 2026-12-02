@@ -2,6 +2,7 @@ package com.you.youbackend.moment.service;
 
 import com.github.f4b6a3.uuid.UuidCreator;
 import com.you.youbackend.album.mapper.AlbumMomentMapper;
+import com.you.youbackend.circle.mapper.CircleShareMapper;
 import com.you.youbackend.common.exception.BusinessException;
 import com.you.youbackend.common.request.PageRequest;
 import com.you.youbackend.common.response.ResultPage;
@@ -58,6 +59,7 @@ public class MomentService {
     private final UserService userService;
     private final ApplicationEventPublisher events;
     private final AlbumMomentMapper albumMomentMapper;
+    private final CircleShareMapper circleShareMapper;
 
 
     /**
@@ -231,7 +233,7 @@ public class MomentService {
         }
         // 3. 审计字段
         Instant deletedAt = TimeUtils.now();
-        // 4.1 删除moment TODO Mapper按道理会自动处理软删除
+        // 4.1 删除moment，同时清理与gathering的关联 TODO Mapper按道理会自动处理软删除
         momentMapper.softDeleteById(momentId, deletedAt);
         // 4.2 删除image关联
         momentImageMapper.removeAssociationsByMomentId(momentId, deletedAt);
@@ -239,6 +241,8 @@ public class MomentService {
         momentTagMapper.removeAssociationsByMomentId(momentId, deletedAt);
         // 4.4 清理albummoment关联
         albumMomentMapper.removeAssociationsByMomentId(momentId, deletedAt);
+        // 4.5 清理circle share关联
+        circleShareMapper.removeAssociationsByMomentId(momentId, deletedAt);
 
         // 5. 发布事件：【一个瞬间已删除】
         events.publishEvent(new MomentDeletedEvent(

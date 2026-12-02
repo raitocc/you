@@ -134,4 +134,19 @@ public interface CircleShareMapper extends BaseMapper<CircleShare> {
                 .set(CircleShare::getWithdrawnAt, now)
                 .set(CircleShare::getUpdatedAt, now);
     }
+
+    /**
+     * 软删除瞬间的分享记录，同步更新修改时间。
+     *
+     * @param momentId 瞬间 ID
+     * @param deletedAt 本次解除关联的 UTC 时间
+     */
+    default void removeAssociationsByMomentId(UUID momentId, Instant deletedAt){
+        update(Wrappers.<CircleShare>lambdaUpdate()
+                .eq(CircleShare::getObjectType, ObjectType.moment)
+                .eq(CircleShare::getObjectId, momentId)
+                .isNull(CircleShare::getWithdrawnAt)
+                .set(CircleShare::getUpdatedAt, deletedAt)
+                .set(CircleShare::getWithdrawnAt, deletedAt));
+    }
 }

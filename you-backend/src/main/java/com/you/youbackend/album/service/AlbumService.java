@@ -328,7 +328,8 @@ public class AlbumService {
     public AlbumDetailedResponse convertToDetailedResponse(Album album) {
         // 1. 统计有效瞬间
         long momentCount = albumMomentMapper.countMomentsByAlbumId(album.getId());
-        String coverUrl = mediaService.getReadUrl(album.getCoverFileId());
+        UUID coverFileId = album.getCoverFileId();
+        String coverUrl = coverFileId == null ? null : mediaService.getReadUrl(coverFileId);
         // 2. 使用既有响应转换和媒体签名规则，原实体保持只读。
         return AlbumDetailedResponse.builder()
                 .id(album.getId())
@@ -351,10 +352,13 @@ public class AlbumService {
      *
      * @param albums 非空的时光实体列表，调用方保证非空
      * @return 与入参同序等长的卡片；无封面或封面失效时 URL 为 null
-     * @throws IllegalArgumentException albums 为 null 或空（属服务端缺陷，转 500）
+     * @throws IllegalArgumentException albums 为 null（属服务端缺陷，转 500）
      */
     public List<AlbumSummaryResponse> convertToSummaryResponse(List<Album> albums) {
-        Assert.notEmpty(albums, "至少传入一个 album");
+        Assert.notNull(albums, "albums 不能为 null");
+        if (albums.isEmpty()) {
+            return List.of();
+        }
         // 1. 拿到所有 fileId 的签名 url
         List<UUID> coverFileIds = albums.stream().map(Album::getCoverFileId).toList();
         Map<UUID, String> coverUrlsByFileId = mediaService.getReadUrls(coverFileIds);

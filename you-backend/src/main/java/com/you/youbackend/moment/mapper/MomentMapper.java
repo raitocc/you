@@ -21,7 +21,9 @@ import java.util.UUID;
  */
 @Mapper
 public interface MomentMapper extends BaseMapper<Moment> {
-    /** 从一批共享时光关联的瞬间中按游标读取有效记录。 */
+    /**
+     * 从一批共享时光关联的瞬间中按游标读取有效记录。
+     */
     default List<Moment> selectSharedPage(List<UUID> ids, Instant time, UUID id, int limit) {
         return selectList(Wrappers.<Moment>lambdaQuery().in(Moment::getId, ids)
                 .and(time != null, boundary -> boundary.gt(Moment::getMemoryTime, time)
@@ -29,13 +31,17 @@ public interface MomentMapper extends BaseMapper<Moment> {
                 .orderByAsc(Moment::getMemoryTime, Moment::getId).last("LIMIT " + limit));
     }
 
-    /** 批量读取有效瞬间的作者，仅返回用于关联计数的字段。 */
+    /**
+     * 批量读取有效瞬间的作者，仅返回用于关联计数的字段。
+     */
     default List<Moment> selectActiveAuthors(List<UUID> ids) {
         return selectList(Wrappers.<Moment>lambdaQuery().select(Moment::getId, Moment::getAuthorUserId)
                 .in(Moment::getId, ids));
     }
 
-    /** 退出时解除本人在指定同行的全部关联，包含已删除瞬间，原内容保留。 */
+    /**
+     * 退出时解除本人在指定同行的全部关联，包含已删除瞬间，原内容保留。
+     */
     @Update("""
             UPDATE moment SET gathering_id = NULL, updated_at = #{updatedAt}
             WHERE gathering_id = #{gatheringId} AND author_user_id = #{userId}
@@ -43,7 +49,9 @@ public interface MomentMapper extends BaseMapper<Moment> {
     int removeGatheringIdByGatheringIdAndUserId(@Param("gatheringId") UUID gatheringId, @Param("userId") UUID userId,
                                                 @Param("updatedAt") Instant updatedAt);
 
-    /** 解散时解除该同行全部瞬间关联，包含已删除瞬间，原内容保留。 */
+    /**
+     * 解散时解除该同行全部瞬间关联，包含已删除瞬间，原内容保留。
+     */
     @Update("""
             UPDATE moment SET gathering_id = NULL, updated_at = #{updatedAt}
             WHERE gathering_id = #{gatheringId}
@@ -53,10 +61,11 @@ public interface MomentMapper extends BaseMapper<Moment> {
 
     /**
      * 分页读取同行中的有效瞬间摘要，按发生时间、ID 正序排列。
+     *
      * @param gatheringId 已校验访问权限的同行 ID
-     * @param cursorTime 游标发生时间，UTC；null 表示首屏
-     * @param cursorId 游标瞬间 ID，与 cursorTime 成对提供
-     * @param rowCount 页大小加一，用于判断下一页
+     * @param cursorTime  游标发生时间，UTC；null 表示首屏
+     * @param cursorId    游标瞬间 ID，与 cursorTime 成对提供
+     * @param rowCount    页大小加一，用于判断下一页
      * @return 仅含 id、authorUserId、title、body、mood、memoryTime 的摘要投影
      */
     default List<Moment> selectPageAfterCursorByGatheringId(UUID gatheringId, Instant cursorTime,
@@ -78,8 +87,9 @@ public interface MomentMapper extends BaseMapper<Moment> {
 
     /**
      * 批量读取本人有效瞬间的关联校验字段。
+     *
      * @param userId 当前作者 ID
-     * @param ids 非空且已去重的瞬间 ID
+     * @param ids    非空且已去重的瞬间 ID
      * @return 仅含 id、authorUserId、gatheringId 的投影实体，仅用于关联校验
      */
     default List<Moment> selectByUserIdAndIds(UUID userId, List<UUID> ids) {
@@ -92,10 +102,11 @@ public interface MomentMapper extends BaseMapper<Moment> {
 
     /**
      * 将本人尚未关联同行的有效瞬间批量加入目标同行。
-     * @param userId 已校验的作者 ID
+     *
+     * @param userId      已校验的作者 ID
      * @param gatheringId 已校验有效、进行中且本人已加入的目标同行
-     * @param ids 非空且已筛选为尚未关联的瞬间 ID
-     * @param updatedAt 本次统一 UTC 毫秒时间
+     * @param ids         非空且已筛选为尚未关联的瞬间 ID
+     * @param updatedAt   本次统一 UTC 毫秒时间
      * @return 实际修改行数
      */
     default int addToGatheringByUserIdAndGatheringId(UUID userId, UUID gatheringId, List<UUID> ids, Instant updatedAt) {
@@ -108,10 +119,11 @@ public interface MomentMapper extends BaseMapper<Moment> {
 
     /**
      * 批量移出本人在指定同行中的瞬间。
-     * @param userId 已校验的作者 ID
+     *
+     * @param userId      已校验的作者 ID
      * @param gatheringId 已校验有效且本人已加入的同行，允许已结束
-     * @param ids 非空且已筛选为当前同行关联的瞬间 ID
-     * @param updatedAt 本次统一 UTC 毫秒时间
+     * @param ids         非空且已筛选为当前同行关联的瞬间 ID
+     * @param updatedAt   本次统一 UTC 毫秒时间
      * @return 实际修改行数
      */
     default int removeFromGatheringByUserIdAndGatheringId(UUID userId, UUID gatheringId, List<UUID> ids, Instant updatedAt) {
@@ -124,6 +136,7 @@ public interface MomentMapper extends BaseMapper<Moment> {
 
     /**
      * 批量统计同行的有效瞬间数量，避免列表逐条查询。
+     *
      * @param ids 非空的本页同行 ID 集合
      * @return 有记录的同行及数量；无记录的同行按零解释
      */
@@ -138,7 +151,9 @@ public interface MomentMapper extends BaseMapper<Moment> {
     List<GatheringCount> selectMomentCountsByGatheringIds(
             @Param("ids") Collection<UUID> ids);
 
-    /** 批量统计有效瞬间，每个传入的同行 ID 都有计数，无有效瞬间时为 0。 */
+    /**
+     * 批量统计有效瞬间，每个传入的同行 ID 都有计数，无有效瞬间时为 0。
+     */
     default Map<UUID, Long> countByGatheringIds(Collection<UUID> gatheringIds) {
         if (gatheringIds.isEmpty()) {
             return Map.of();
@@ -156,6 +171,7 @@ public interface MomentMapper extends BaseMapper<Moment> {
 
     /**
      * 统计当前仍关联到同行的有效瞬间，供同行信息展示使用。
+     *
      * @param gatheringId 已确认有效且当前用户可访问的同行 ID
      * @return 未删除的关联瞬间数量
      */
@@ -168,8 +184,9 @@ public interface MomentMapper extends BaseMapper<Moment> {
 
     /**
      * 批量读取本人未删除瞬间的 ID，用于关联创建前校验；只投影 ID，不返回不完整实体。
+     *
      * @param userId 当前用户 ID
-     * @param ids 非空且已去重的候选瞬间 ID
+     * @param ids    非空且已去重的候选瞬间 ID
      * @return 有效且属于本人的瞬间 ID，逻辑删除由 MP 自动过滤
      */
     default List<UUID> selectMomentIdsByAuthorUserIdAndIds(UUID userId, List<UUID> ids) {
@@ -195,7 +212,7 @@ public interface MomentMapper extends BaseMapper<Moment> {
     Moment selectIncludingDeletedById(@Param("id") UUID id);
 
     /**
-     * 软删除有效瞬间，同时把 updated_at 记成本次删除时间；已删记录由 MP 的逻辑删除条件自动跳过。
+     * 软删除有效瞬间，把关联的 gathering_id 清空，同时把 updated_at 记成本次删除时间；已删记录由 MP 的逻辑删除条件自动跳过。
      *
      * @param id        瞬间 ID
      * @param deletedAt 本次删除的 UTC 时间
@@ -203,6 +220,7 @@ public interface MomentMapper extends BaseMapper<Moment> {
     default void softDeleteById(UUID id, Instant deletedAt) {
         update(Wrappers.<Moment>lambdaUpdate()
                 .eq(Moment::getId, id)
+                .set(Moment::getGatheringId, null)
                 .set(Moment::getDeletedAt, deletedAt)
                 .set(Moment::getUpdatedAt, deletedAt));
     }

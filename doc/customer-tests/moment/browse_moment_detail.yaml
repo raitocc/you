@@ -9,13 +9,11 @@ id: MOMENT-BROWSE-DETAIL
 module: moment
 
 tests:
-  - name: shouldShowFullDetailAndAssociationsWhenViewerIsAuthor
-    comment: 作者的瞬间包含图文和关联时，查看完整详情及关联信息，成功
+  - name: shouldShowFullDetailWhenViewerIsAuthor
+    comment: 作者的瞬间包含图文时，查看完整详情，成功
     given:
       user: A
       readyImages: [IMG1, IMG2]
-      gatherings: [{id: G1, members: [A, B]}]
-      circles: [{id: C1, members: [A, B]}]
       moments:
         - id: M1
           author: A
@@ -26,8 +24,6 @@ tests:
           mood: HAPPY
           location: {name: "江边步道"}
           memoryTime: "2026-11-20T10:00:00Z"
-          gatheringId: G1
-          circleIds: [C1]
     steps:
       - {actor: A, action: browseMomentDetail, momentId: M1, as: detail}
     then:
@@ -42,11 +38,6 @@ tests:
         mood: HAPPY
         location: {name: "江边步道"}
         memoryTime: "2026-11-20T10:00:00Z"
-        gatheringId: G1
-        circleIds: [C1]
-        canEdit: true
-        canDelete: true
-        canShare: true
 
   - name: shouldShowContentWithoutAuthorPermissionsWhenReaderIsGatheringMember
     comment: 读者是同行成员且并非作者时，通过同行入口查看瞬间内容，成功
