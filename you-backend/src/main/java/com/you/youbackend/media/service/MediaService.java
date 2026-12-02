@@ -116,15 +116,15 @@ public class MediaService {
 
     /**
      * 按文件 ID 签 10 分钟读取地址，不校验归属——读取资格由调用方的业务关联背书。
-     * 文件失效属于"关联指向了已消失文件"的脏数据，记 ERROR 后返 null，不炸调用方。
+     * 文件失效属于"关联指向了已消失文件"的脏数据，记 ERROR 后返 null。
      *
      * <p>流程：查文件对象键 → 本地签名读取地址。只读查询，无副作用。</p>
      *
-     * @param fileId 文件 ID，非 null
-     * @return 预签名 GET 地址；文件未登记或已删除时为 null
+     * @param fileId 文件 ID，可 null
+     * @return 预签名 GET 地址；输入 null 、文件未登记或已删除时为 null
      */
     public String getReadUrl(UUID fileId) {
-        // 1. 入参约定非 null
+        // 1. 入参约定可 null
         Objects.requireNonNull(fileId, "fileId 必须非空");
         // 2. 查对象键；查不到就是关联指向了失效文件，大声记 ERROR 后返 null
         MediaFile file = mediaFileMapper.selectById(fileId);

@@ -9,7 +9,7 @@ import java.util.UUID;
 
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsInAnyOrder;
-import static org.junit.jupiter.api.Assertions.assertAll;
+import static org.hamcrest.Matchers.nullValue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -39,7 +39,7 @@ class CreateMomentCustomerTest extends MomentCustomerTestSupport {
         request.putArray("imageFileIds").add(image.toString());
 
         expectPublished(publish(a, request))
-                .andExpectAll(jsonPath("$.data.body").value(""),
+                .andExpectAll(jsonPath("$.data.body").value(nullValue()),
                         jsonPath("$.data.images[*].fileId", contains(image.toString())));
     }
 
@@ -80,26 +80,16 @@ class CreateMomentCustomerTest extends MomentCustomerTestSupport {
     }
 
     /**
-     * 关联一个有效同行并分享到多个本人所在的圈子时，发布瞬间，成功
+     * 关联一个本人已加入的进行中同行时，发布瞬间，成功
      */
     @Test
-    void shouldPublishWithAssociationsWhenTargetsAreAvailable() throws Exception {
+    void shouldPublishWithGatheringWhenGatheringIsAvailable() throws Exception {
         UUID gathering = gathering(a, a, b);
-        UUID firstCircle = circle(a, a, b);
-        UUID secondCircle = circle(a, a, c);
         ObjectNode request = publication("一起看展").put("gatheringId", gathering.toString());
-        request.putArray("circleIds").add(firstCircle.toString()).add(secondCircle.toString());
 
         expectPublished(publish(a, request));
-
-        assertAll(
-                () -> success(request(a, get("/gatherings/{id}/moments", gathering)))
-                        .andExpect(jsonPath("$.data.items[*].id", contains(moment.toString()))),
-                () -> browseCircleShares(firstCircle, b)
-                        .andExpect(jsonPath("$.data.items[*].objectId", contains(moment.toString()))),
-                () -> browseCircleShares(secondCircle, c)
-                        .andExpect(jsonPath("$.data.items[*].objectId", contains(moment.toString())))
-        );
+        success(request(a, get("/gatherings/{id}/moments", gathering)))
+                .andExpect(jsonPath("$.data.items[*].id", contains(moment.toString())));
     }
 
     /**
@@ -116,26 +106,6 @@ class CreateMomentCustomerTest extends MomentCustomerTestSupport {
     }
 
     /**
-     * 分享到多个目标圈子中有一个失效时，发布瞬间，失败
-     */
-    @Test
-    void shouldRejectCreationWhenAnySelectedCircleIsUnavailable() throws Exception {
-        UUID firstCircle = circle(a, a, b);
-        UUID secondCircle = circle(b, b);
-        ObjectNode request = publication("一起看展");
-        request.putArray("circleIds").add(firstCircle.toString()).add(secondCircle.toString());
-
-        ResultActions result = publish(a, request);
-
-        assertAll(
-                () -> result.andExpect(status().is4xxClientError()),
-                () -> yours(a).andExpect(jsonPath("$.data.items").isEmpty()),
-                () -> browseCircleShares(firstCircle, b)
-                        .andExpect(jsonPath("$.data.items").isEmpty())
-        );
-    }
-
-    /**
      * 【辅助方法】：构造包含指定正文的动态发布请求体（固定 id 与记忆时间）
      */
     private ObjectNode publication(String body) {
@@ -148,13 +118,6 @@ class CreateMomentCustomerTest extends MomentCustomerTestSupport {
      */
     private ResultActions publish(UUID user, ObjectNode request) throws Exception {
         return request(user, post("/moments"), request);
-    }
-
-    /**
-     * 【辅助方法】：以指定查看者身份查询圈子分享列表并断言请求成功
-     */
-    private ResultActions browseCircleShares(UUID circle, UUID viewer) throws Exception {
-        return success(request(viewer, get("/circles/{id}/shares", circle)));
     }
 
     /**

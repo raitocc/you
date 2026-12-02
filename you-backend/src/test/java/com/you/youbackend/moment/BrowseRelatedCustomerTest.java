@@ -3,7 +3,7 @@ package com.you.youbackend.moment;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.web.servlet.ResultActions;
 
-import java.time.LocalDateTime;
+import java.time.Instant;
 import java.util.UUID;
 
 import static org.hamcrest.Matchers.hasSize;
@@ -62,8 +62,8 @@ class BrowseRelatedCustomerTest extends MomentCustomerTestSupport {
         ids(feed, "momentSummary.id", moment);
         feed.andExpectAll(jsonPath("$.data.items[0].objectType").value("moment"),
                 jsonPath("$.data.items[0].actor.id").value(b.toString()));
-        assertEquals(LocalDateTime.of(2026, 11, 21, 10, 0),
-                LocalDateTime.parse(data(feed).path("items").path(0).path("sharedAt").asString()));
+        assertEquals(Instant.parse(PUBLISHED_AT),
+                Instant.parse(data(feed).path("items").path(0).path("sharedAt").asString()));
         endOfFeed(feed);
     }
 

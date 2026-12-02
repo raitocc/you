@@ -34,7 +34,7 @@ tests:
     steps:
       - {actor: A, action: createMoment, content: "  ", images: [IMG1], as: result}
     then:
-      result: {success: true, author: A, content: "", images: [IMG1]}
+      result: {success: true, author: A, content: null, images: [IMG1]}
 
   - name: shouldRejectCreationWhenUserIsUnauthenticated
     comment: 未登录时，发布瞬间，失败

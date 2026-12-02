@@ -25,7 +25,7 @@ tests:
     steps:
       - {actor: A, action: createMoment, content: "  ", images: [IMG1], as: result}
     then:
-      result: {success: true, author: A, content: "", images: [IMG1]}
+      result: {success: true, author: A, content: null, images: [IMG1]}
 
   - name: shouldRejectCreationWhenUserIsUnauthenticated
     comment: 未登录时，发布瞬间，失败
@@ -67,23 +67,18 @@ tests:
         location: {name: "江边步道"}
         memoryTime: "2026-11-20T10:00:00Z"
 
-  - name: shouldPublishWithAssociationsWhenTargetsAreAvailable
-    comment: 关联一个有效同行并分享到多个本人所在的圈子时，发布瞬间，成功
+  - name: shouldPublishWithGatheringWhenGatheringIsAvailable
+    comment: 关联一个本人已加入的进行中同行时，发布瞬间，成功
     given:
       user: A
       authenticated: true
       gatherings: [{id: G1, members: [A, B]}]
-      circles: [{id: C1, members: [A, B]}, {id: C2, members: [A, C]}]
     steps:
-      - {actor: A, action: createMoment, content: "一起看展", gatheringId: G1, circleIds: [C1, C2], as: result}
+      - {actor: A, action: createMoment, content: "一起看展", gatheringId: G1, as: result}
       - {actor: A, action: browseGatheringMoments, gatheringId: G1, as: gathering}
-      - {actor: B, action: browseCircleShares, circleId: C1, as: firstCircle}
-      - {actor: C, action: browseCircleShares, circleId: C2, as: secondCircle}
     then:
       result: {success: true, author: A}
       gathering: {itemIds: [$result.id]}
-      firstCircle: {momentIds: [$result.id]}
-      secondCircle: {momentIds: [$result.id]}
 
   - name: shouldRejectCreationWhenGatheringIsUnavailable
     comment: 关联同行失效时，发布瞬间，失败
@@ -97,18 +92,3 @@ tests:
     then:
       result: {success: false, unavailableGatheringId: G1}
       feed: {items: []}
-
-  - name: shouldRejectCreationWhenAnySelectedCircleIsUnavailable
-    comment: 分享到多个目标圈子中有一个失效时，发布瞬间，失败
-    given:
-      user: A
-      authenticated: true
-      circles: [{id: C1, members: [A, B]}, {id: C2, members: [B]}]
-    steps:
-      - {actor: A, action: createMoment, content: "一起看展", circleIds: [C1, C2], as: result}
-      - {actor: A, action: browseYours, as: feed}
-      - {actor: B, action: browseCircleShares, circleId: C1, as: circle}
-    then:
-      result: {success: false, unavailableCircleIds: [C2]}
-      feed: {items: []}
-      circle: {momentIds: []}

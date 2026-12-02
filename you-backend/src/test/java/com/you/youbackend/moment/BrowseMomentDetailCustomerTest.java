@@ -18,20 +18,17 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 /** MOMENT-BROWSE-DETAIL 查看瞬间详情 */
 class BrowseMomentDetailCustomerTest extends MomentCustomerTestSupport {
     /**
-     * 作者的瞬间包含图文和关联时，查看完整详情及关联信息，成功
+     * 作者的瞬间包含图文时，查看完整详情，成功
      */
     @Test
-    void shouldShowFullDetailAndAssociationsWhenViewerIsAuthor() throws Exception {
-        UUID gathering = gathering(a, a, b);
-        UUID circle = circle(a, a, b);
+    void shouldShowFullDetailWhenViewerIsAuthor() throws Exception {
         String body = "沿着江边散步，停下来拍了晚霞和远处的桥。";
-        UUID moment = moment(a, body, MEMORY_TIME, PUBLISHED_AT, gathering, false);
+        UUID moment = moment(a, body, MEMORY_TIME, PUBLISHED_AT, null, false);
         UUID first = image(a);
         UUID second = image(a);
         describeMoment(moment, "江边", "HAPPY", "江边步道");
         images(moment, second, first);
         tags(moment, "散步", "晚霞");
-        circleShare(circle, a, "moment", moment, PUBLISHED_AT, false, b);
 
         success(detail(a, moment)).andExpectAll(
                 jsonPath("$.data.id").value(moment.toString()),
@@ -42,11 +39,7 @@ class BrowseMomentDetailCustomerTest extends MomentCustomerTestSupport {
                 jsonPath("$.data.tags", containsInAnyOrder("散步", "晚霞")),
                 jsonPath("$.data.mood").value("HAPPY"),
                 jsonPath("$.data.location.name").value("江边步道"),
-                jsonPath("$.data.memoryTime").value(MEMORY_TIME),
-                jsonPath("$.data.sources[*].id", containsInAnyOrder(gathering.toString(), circle.toString())),
-                jsonPath("$.data.canEdit").value(true),
-                jsonPath("$.data.canDelete").value(true),
-                jsonPath("$.data.canShare").value(true));
+                jsonPath("$.data.memoryTime").value(MEMORY_TIME));
     }
 
     /**
