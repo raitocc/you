@@ -9,9 +9,11 @@ import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 
-import java.time.LocalDateTime;
+import java.time.Instant;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
@@ -19,18 +21,20 @@ import java.util.stream.Collectors;
 /** 同行成员表读写，复用全局 UUID 映射与软删除配置。 */
 @Mapper
 public interface GatheringMemberMapper extends BaseMapper<GatheringMember> {
-    /** 查询本人关系，包含已退出记录；用于区分重复退出和从未加入。 */
-    @Select("""
-            SELECT id, gathering_id, user_id, created_at, updated_at, deleted_at
-            FROM gathering_member WHERE gathering_id = #{gatheringId} AND user_id = #{userId}
-            """)
-    GatheringMember selectIncludingDeleted(@Param("gatheringId") UUID gatheringId, @Param("userId") UUID userId);
 
-    /** 软删除指定成员关系，保留原 ID 与创建时间，供重新加入恢复。 */
-    default void leaveGathering(UUID memberId, LocalDateTime deletedAt) {
+    /**
+     * 软删除指定成员关系，保留原 ID 与创建时间，供重新加入恢复。
+     * @param gatheringId 同行 ID
+     * @param userId 成员用户 ID
+     * @param deletedAt 退出时间，UTC，同时写入 deletedAt 和 updatedAt
+     */
+    default void deleteByGatheringIdAndUserId(UUID gatheringId, UUID userId, Instant deletedAt) {
         // 只修改该成员，删除时间与修改时间统一。
-        update(Wrappers.<GatheringMember>lambdaUpdate().eq(GatheringMember::getId, memberId)
-                .set(GatheringMember::getDeletedAt, deletedAt).set(GatheringMember::getUpdatedAt, deletedAt));
+        update(Wrappers.<GatheringMember>lambdaUpdate()
+                .eq(GatheringMember::getGatheringId, gatheringId)
+                .eq(GatheringMember::getUserId, userId)
+                .set(GatheringMember::getDeletedAt, deletedAt)
+                .set(GatheringMember::getUpdatedAt, deletedAt));
     }
 
 
@@ -42,8 +46,8 @@ public interface GatheringMemberMapper extends BaseMapper<GatheringMember> {
      * @param rowCount 页大小加一，用于判断下一页
      * @return 完整成员关系，用户资料由 Service 批量加载
      */
-    default List<GatheringMember> selectPage(UUID gatheringId, LocalDateTime cursorTime,
-                                            UUID cursorUserId, int rowCount) {
+    default List<GatheringMember> selectPageAfterCursorById(UUID gatheringId, Instant cursorTime,
+                                                            UUID cursorUserId, int rowCount) {
         // 1. 限定同行，沿用全局逻辑删除过滤有效成员关系。
         var query = Wrappers.<GatheringMember>lambdaQuery()
                 .eq(GatheringMember::getGatheringId, gatheringId);
@@ -53,7 +57,7 @@ public interface GatheringMemberMapper extends BaseMapper<GatheringMember> {
                     .or(sameTime -> sameTime.eq(GatheringMember::getCreatedAt, cursorTime)
                             .gt(GatheringMember::getUserId, cursorUserId)));
         }
-        // 3. 统一排序并多读取一条，重新加入仍保持原关系创建时间。
+        // 3. 统一排序并多读取一条判断下一页；排序键是关系创建时间，重新加入不刷新它，翻页边界保持稳定。
         return selectList(query.orderByAsc(GatheringMember::getCreatedAt, GatheringMember::getUserId)
                 .last("LIMIT " + rowCount));
     }
@@ -71,8 +75,24 @@ public interface GatheringMemberMapper extends BaseMapper<GatheringMember> {
             GROUP BY gathering_id
             </script>
             """)
-    List<GatheringCount> countByGatherings(
+    List<GatheringCount> selectMemberCountsByGatheringIds(
             @Param("ids") Collection<UUID> ids);
+
+    /** 批量统计有效成员，每个传入的同行 ID 都有计数，无有效成员时为 0。 */
+    default Map<UUID, Long> countByGatheringIds(Collection<UUID> gatheringIds) {
+        if (gatheringIds.isEmpty()) {
+            return Map.of();
+        }
+
+        Map<UUID, Long> counts = new HashMap<>();
+        for (UUID gatheringId : gatheringIds) {
+            counts.put(gatheringId, 0L);
+        }
+        for (GatheringCount row : selectMemberCountsByGatheringIds(gatheringIds)) {
+            counts.put(row.getGatheringId(), row.getCount());
+        }
+        return counts;
+    }
 
     /**
      * 批量判断当前用户在候选同行中的有效成员资格。
@@ -95,14 +115,14 @@ public interface GatheringMemberMapper extends BaseMapper<GatheringMember> {
      * @param userId 当前用户 ID
      * @return 是否存在未软删除的成员关系
      */
-    default boolean isActiveMember(UUID gatheringId, UUID userId) {
+    default boolean existsByGatheringIdAndUserId(UUID gatheringId, UUID userId) {
         // 只判断当前关系，已退出或移除记录由全局逻辑删除条件过滤。
         return selectCount(Wrappers.<GatheringMember>lambdaQuery()
                 .eq(GatheringMember::getGatheringId, gatheringId)
                 .eq(GatheringMember::getUserId, userId)) > 0;
     }
 
-    /** 通过 gatheringId 查询 gathering_member 表，获取该 gatheringId 同行下的有效成员用户 userId 列表 */
+    /** 读取同行全部有效成员的用户 ID，供解散通知等批量场景使用；已退出或移除的成员不返回。 */
     default List<UUID> selectActiveUserIds(UUID gatheringId) {
         return selectList(Wrappers.<GatheringMember>lambdaQuery()
                 .select(GatheringMember::getUserId)
@@ -115,8 +135,8 @@ public interface GatheringMemberMapper extends BaseMapper<GatheringMember> {
      * @param gatheringId 已确认有效的同行 ID
      * @return 未软删除的成员关系数量，包含创建者
      */
-    default long countActiveMembers(UUID gatheringId) {
-        // 统计使用与成员访问一致的逻辑删除规则。
+    default long countByGatheringId(UUID gatheringId) {
+        // 统计该同行的成员关系行；已退出或移除的不计入（软删自动过滤）
         return selectCount(Wrappers.<GatheringMember>lambdaQuery()
                 .eq(GatheringMember::getGatheringId, gatheringId));
     }
@@ -135,5 +155,5 @@ public interface GatheringMemberMapper extends BaseMapper<GatheringMember> {
                 updated_at = IF(deleted_at IS NULL, updated_at, #{member.updatedAt}),
                 deleted_at = NULL
             """)
-    void joinOrRestore(@Param("member") GatheringMember member);
+    void insertOrRestore(@Param("member") GatheringMember member);
 }

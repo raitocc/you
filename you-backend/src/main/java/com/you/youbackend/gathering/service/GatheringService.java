@@ -5,6 +5,8 @@ import com.you.youbackend.common.exception.BusinessException;
 import com.you.youbackend.common.request.PageRequest;
 import com.you.youbackend.common.response.ResultPage;
 import com.you.youbackend.common.util.InviteCodeGenerator;
+import com.you.youbackend.common.util.TextUtils;
+import com.you.youbackend.common.util.TimeUtils;
 import com.you.youbackend.gathering.entity.Gathering;
 import com.you.youbackend.gathering.entity.GatheringMember;
 import com.you.youbackend.gathering.event.GatheringDissolvedEvent;
@@ -13,8 +15,6 @@ import com.you.youbackend.gathering.event.GatheringMomentsLinkedEvent;
 import com.you.youbackend.gathering.event.GatheringMomentsUnlinkedEvent;
 import com.you.youbackend.gathering.mapper.GatheringMapper;
 import com.you.youbackend.gathering.mapper.GatheringMemberMapper;
-import com.you.youbackend.gathering.model.FaceToFaceRules;
-import com.you.youbackend.gathering.model.GatheringCount;
 import com.you.youbackend.gathering.model.GatheringListCursor;
 import com.you.youbackend.gathering.model.GatheringMemberCursor;
 import com.you.youbackend.gathering.model.GatheringStatus;
@@ -26,10 +26,11 @@ import com.you.youbackend.gathering.request.JoinGatheringRequest;
 import com.you.youbackend.gathering.request.RemoveGatheringMomentsRequest;
 import com.you.youbackend.gathering.request.UpdateGatheringRequest;
 import com.you.youbackend.gathering.response.GatheringJoinPreviewResponse;
-import com.you.youbackend.gathering.response.GatheringResponse;
+import com.you.youbackend.gathering.response.GatheringDetailedResponse;
 import com.you.youbackend.gathering.response.GatheringSummaryResponse;
 import com.you.youbackend.moment.entity.Moment;
 import com.you.youbackend.moment.mapper.MomentMapper;
+import com.you.youbackend.moment.service.MomentService;
 import com.you.youbackend.user.response.PublicUserResponse;
 import com.you.youbackend.user.service.UserService;
 import lombok.RequiredArgsConstructor;
@@ -38,569 +39,556 @@ import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.Assert;
 
 import java.time.Instant;
-import java.time.LocalDateTime;
-import java.time.ZoneOffset;
-import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import java.util.stream.Collectors;
 
-/** 同行创建、成员加入与瞬间关联资格校验。 */
+/**
+ * 同行的创建、加入、退出、结束与解散，成员与瞬间关联管理及列表分页。
+ * 资格校验与已鉴权实体读取由 GatheringAccessService 承担。
+ */
 @Log4j2
 @Service
 @RequiredArgsConstructor
 public class GatheringService {
-    /** 列表介绍摘要的最大 Unicode 码点数。 */
+    /**
+     * 列表介绍摘要的最大 Unicode 码点数。
+     */
     private static final int SUMMARY_DESCRIPTION_LENGTH = 100;
     private final GatheringMapper gatheringMapper;
     private final GatheringMemberMapper gatheringMemberMapper;
     private final UserService userService;
     private final MomentMapper momentMapper;
     private final ApplicationEventPublisher events;
+    private final MomentService momentService;
+    private final GatheringAccessService gatheringAccessService;
 
     /**
      * 普通成员主动退出并解除本人全部瞬间关联，两个写操作在同一事务中完成。
+     *
+     * <p>流程：成员资格与创建者校验 → 软删成员关系 → 清空本人在同行中的瞬间关联 → 发布退出事件。
+     * 副作用：gathering_member、moment 同事务写入，失败整体回滚。</p>
+     *
      * @param gatheringId 未解散的同行 ID，允许已结束
-     * @param userId 当前认证用户 ID，创建者须选择解散
+     * @param userId      当前认证用户 ID，创建者须选择解散
+     * @throws BusinessException 非有效成员返回 403，创建者退出返回 400，同行不存在或已解散返回 404
      */
     @Transactional
     public void leaveGathering(UUID gatheringId, UUID userId) {
-        // 1. 同行须有效，创建者保留管理责任，通过解散关闭同行。
-        Gathering gathering = requireGathering(gatheringId);
+        // TODO 重复退出不幂等：已退出再退出报 403；恢复幂等要一个类似 selectIncludingDeleted 的成员查询，不重要先放着
+        // 1. 加载同行并校验本人是有效成员；非成员（含已退出）拦 403
+        Gathering gathering = gatheringAccessService.getMemberGathering(gatheringId, userId);
+        // 2. 检查创建者：创建者不能退出，必须走解散
         if (userId.equals(gathering.getCreatorUserId())) {
             log.warn("同行退出被拒绝，gatheringId={}，userId={}，reason=创建者须解散同行", gatheringId, userId);
             throw BusinessException.badRequest("GATHERING_CREATOR_CANNOT_LEAVE", "创建者无法直接退出，请选择解散同行");
         }
-        // 2. 区分从未加入与已经退出，重复退出保持成功且不修改时间。
-        GatheringMember member = gatheringMemberMapper.selectIncludingDeleted(gatheringId, userId);
-        if (member == null) {
-            log.warn("同行退出被拒绝，gatheringId={}，userId={}，reason=从未加入", gatheringId, userId);
-            throw BusinessException.forbidden("当前用户未加入该同行");
-        }
-        if (member.getDeletedAt() != null) {
-            log.debug("用户已退出同行，gatheringId={}，userId={}", gatheringId, userId);
-            return;
-        }
-        // 3. 成员退出和本人瞬间解绑共同提交，原始瞬间与媒体保留。
-        LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC).truncatedTo(ChronoUnit.MILLIS);
-        gatheringMemberMapper.leaveGathering(member.getId(), now);
-        int removed = momentMapper.removeAllOwnedGathering(gatheringId, userId, now);
-        // 发布事件：【名成员已退出同行】
+        // 3. 软删成员关系；重新加入会恢复这条记录
+        Instant now = TimeUtils.now();
+        gatheringMemberMapper.deleteByGatheringIdAndUserId(gatheringId, userId, now);
+        // 4. 清空本人在该同行的瞬间归属，瞬间内容保留
+        int removed = momentMapper.removeGatheringIdByGatheringIdAndUserId(gatheringId, userId, now);
+        // 发布事件：【一名成员已退出同行】
         events.publishEvent(new GatheringMemberLeftEvent(gatheringId, userId, now));
         log.info("已写入同行退出，gatheringId={}，userId={}，removedMomentCount={}", gatheringId, userId, removed);
     }
 
     /**
      * 创建者结束同行并关闭邀请，原有成员与瞬间关联保留。
+     *
+     * <p>流程：创建者校验 → 已结束直接返回（幂等）→ 写入结束状态并关闭邀请。
+     * 副作用：gathering 单表更新，不触碰成员和瞬间关联。</p>
+     *
      * @param gatheringId 有效同行 ID
-     * @param userId 当前认证用户 ID
+     * @param userId      当前认证用户 ID
+     * @throws BusinessException 同行不存在或已解散返回 404，非创建者返回 403
      */
     @Transactional
     public void endGathering(UUID gatheringId, UUID userId) {
-        // 1. 校验有效同行和创建者身份，重复结束保持成功。
-        Gathering gathering = requireGathering(gatheringId);
-        requireCreator(gathering, userId);
+        // 1. 加载同行并校验创建者身份；非创建者拦 403
+        Gathering gathering = gatheringAccessService.getCreatorGathering(gatheringId, userId);
         if (gathering.getStatus() == GatheringStatus.ENDED) {
             log.debug("同行已结束，gatheringId={}，userId={}", gatheringId, userId);
             return;
         }
-        // 2. 状态与邀请开关一起更新，各加入入口继续复用邀请检查。
-        LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC).truncatedTo(ChronoUnit.MILLIS);
-        gatheringMapper.endGathering(gatheringId, now);
+        // 2. 写入结束状态并关闭加入入口；成员和瞬间关联不动。重复结束在上面直接返回成功
+        Instant now = TimeUtils.now();
+        gatheringMapper.endGatheringByGatheringId(gatheringId, now);
         log.info("已写入同行结束，gatheringId={}，userId={}", gatheringId, userId);
     }
 
     /**
      * 创建者解散同行并解除全部瞬间关联，同一事务提交，成员记录和原始瞬间保留。
-     * @param gatheringId 同行 ID，已解散记录用于识别重复请求
-     * @param userId 当前认证用户 ID
+     * 不幂等：已解散的同行再次解散返回 404，不做静默成功。
+     *
+     * <p>流程：创建者校验 → 软删同行 → 清空该同行全部瞬间关联 → 发布解散事件。
+     * 副作用：gathering、moment 同事务写入，失败整体回滚。</p>
+     *
+     * @param gatheringId 同行 ID
+     * @param userId      当前认证用户 ID
+     * @throws BusinessException 同行不存在或已解散返回 404，非创建者返回 403
      */
     @Transactional
     public void dissolveGathering(UUID gatheringId, UUID userId) {
-        // 1. 包含已解散记录查询，先校验创建者，再识别重复请求。
-        Gathering gathering = gatheringMapper.selectIncludingDeleted(gatheringId);
-        if (gathering == null) {
-            throw BusinessException.notFound("GATHERING_NOT_FOUND", "同行不存在或已解散");
-        }
-        requireCreator(gathering, userId);
-        if (gathering.getDeletedAt() != null) {
-            log.debug("同行已解散，gatheringId={}，userId={}", gatheringId, userId);
-            return;
-        }
-        // 2. 关闭同行入口并批量解除关联，任一步骤失败整体回滚。
-        LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC).truncatedTo(ChronoUnit.MILLIS);
-        gatheringMapper.dissolveGathering(gatheringId, now);
-        int removed = momentMapper.removeAllGathering(gatheringId, now);
-
-        // 发布事件：【一个同行已解散】
+        // TODO 解散不幂等：已解散再解散返回 404；要不要恢复成静默成功（参考 album/moment 删除）待定
+        // 1. 加载同行并校验创建者身份；非创建者拦 403
+        gatheringAccessService.getCreatorGathering(gatheringId, userId);
+        // 2. 软删同行主记录，解散时间记入 deleted_at
+        Instant now = TimeUtils.now();
+        gatheringMapper.deleteByGatheringId(gatheringId, now);
+        // 3. 清空该同行全部瞬间的归属，瞬间内容保留
+        int removed = momentMapper.removeGatheringIdByGatheringId(gatheringId, now);
+        // 4. 发布解散事件，收件箱等下游各自清理自己的记录
         events.publishEvent(new GatheringDissolvedEvent(
                 gatheringId,
                 now
         ));
-
         log.info("已写入同行解散，gatheringId={}，userId={}，removedMomentCount={}", gatheringId, userId, removed);
     }
 
     /**
-     * 批量关联本人瞬间，整批校验与写入共同提交或回滚。
+     * 批量关联本人瞬间，整批校验与写入共同提交或回滚；已关联其他同行的瞬间忽略。
+     *
+     * <p>流程：关联资格校验 → 校验瞬间均为本人有效 → 过滤未关联的瞬间 → 批量写入同行归属 → 发布关联事件。
+     * 副作用：moment 同事务更新，失败整体回滚。</p>
+     *
      * @param gatheringId 进行中的目标同行 ID
-     * @param request 已通过列表及 UUIDv7 校验的请求
-     * @param userId 当前认证用户 ID
+     * @param request     已通过列表及 UUIDv7 校验的请求
+     * @param userId      当前认证用户 ID
+     * @throws BusinessException 同行不存在、已解散或已结束、非有效成员（404/400/403），
+     *                          或任一瞬间不存在、已删除、不属于本人（400）
      */
     @Transactional
     public void addMoments(UUID gatheringId, AddGatheringMomentsRequest request, UUID userId) {
-        // 1. 复用发布时的关联资格校验，批量加载去重后的本人有效瞬间。
-        validateMomentAssociation(gatheringId, userId);
-        List<Moment> moments = requireOwnedMoments(request.momentIds(), userId);
-        // 2. 任何其他同行关联均使整批失败，已关联当前同行的按成功处理。
-        validateNoOtherGathering(moments, gatheringId);
+        // 1. 校验添加资格：加载同行、确认还在进行中、确认本人是有效成员
+        gatheringAccessService.validateCanAddMoment(gatheringId, userId);
+        // TODO 现在的业务规则是忽略掉已经关联过的
+        // 2. 查出本人的这批瞬间，只挑还没有归属同行的；已关联过的跳过
+        List<Moment> moments = momentService.getOwnedMoments(request.momentIds(), userId);
         List<UUID> pendingIds = moments.stream().filter(moment -> moment.getGatheringId() == null)
                 .map(Moment::getId).toList();
         if (pendingIds.isEmpty()) {
             log.debug("瞬间已全部关联当前同行，gatheringId={}，userId={}，count={}", gatheringId, userId, moments.size());
             return;
         }
-        // 3. 只更新新增关联；条件更新与行数检查共同保证不会覆盖其他请求建立的关联。
-        LocalDateTime updatedAt = LocalDateTime.now(ZoneOffset.UTC).truncatedTo(ChronoUnit.MILLIS);
-        int changed = momentMapper.associateGathering(userId, gatheringId, pendingIds, updatedAt);
-        if (changed != pendingIds.size()) {
-            throw BusinessException.conflict("MOMENT_ASSOCIATION_CHANGED", "瞬间关联状态已变化，请刷新后重试");
-        }
-        // 发布事件：【一个或多个瞬间已加入同行】
+        // 3. 把这批瞬间的归属写成目标同行
+        Instant updatedAt = TimeUtils.now();
+        momentMapper.addToGatheringByUserIdAndGatheringId(userId, gatheringId, pendingIds, updatedAt);
+        // 4. 发布关联事件，收件箱等下游各自写入
         events.publishEvent(new GatheringMomentsLinkedEvent(
                 gatheringId, userId, pendingIds, updatedAt
         ));
-        log.info("已写入瞬间批量关联，gatheringId={}，userId={}，count={}", gatheringId, userId, changed);
+        log.info("已写入瞬间批量关联，gatheringId={}，userId={}，count={}", gatheringId, userId, pendingIds.size());
     }
 
     /**
      * 批量取消本人瞬间在指定同行中的关联，允许已结束同行，重复取消成功。
+     *
+     * <p>流程：成员资格校验 → 校验瞬间均为本人有效 → 只保留当前同行的关联 → 批量清空归属 → 发布移出事件。
+     * 副作用：moment 同事务更新，失败整体回滚。</p>
+     *
      * @param gatheringId 当前操作的同行 ID
-     * @param request 已通过列表及 UUIDv7 校验的请求
-     * @param userId 当前认证用户 ID
+     * @param request     已通过列表及 UUIDv7 校验的请求
+     * @param userId      当前认证用户 ID
+     * @throws BusinessException 同行不存在、已解散或非有效成员（404/403），
+     *                          或任一瞬间不存在、已删除、不属于本人（400）
      */
     @Transactional
     public void removeMoments(UUID gatheringId, RemoveGatheringMomentsRequest request, UUID userId) {
-        // 1. 校验有效同行及本人成员资格，整批确认瞬间有效且属于本人。
-        requireMemberGathering(gatheringId, userId);
-        List<Moment> moments = requireOwnedMoments(request.momentIds(), userId);
-        // 2. 仅筛选当前同行的关联，未关联和其他同行关联保持原样。
+        // 1. 加载同行并校验本人是有效成员；已结束的同行也允许取消关联
+        gatheringAccessService.getMemberGathering(gatheringId, userId);
+        // 2. 查出本人的这批瞬间，只挑归属就是当前同行的；归属其他同行的不动
+        List<Moment> moments = momentService.getOwnedMoments(request.momentIds(), userId);
         List<UUID> pendingIds = moments.stream().filter(moment -> gatheringId.equals(moment.getGatheringId()))
                 .map(Moment::getId).toList();
         if (pendingIds.isEmpty()) {
             log.debug("指定瞬间已移出同行，gatheringId={}，userId={}，count={}", gatheringId, userId, moments.size());
             return;
         }
-        // 3. 一次清空符合条件的关联，原瞬间及媒体内容保留。
-        LocalDateTime updatedAt = LocalDateTime.now(ZoneOffset.UTC).truncatedTo(ChronoUnit.MILLIS);
-        int changed = momentMapper.removeGathering(userId, gatheringId, pendingIds, updatedAt);
-        // 发布事件：【一个或多个瞬间已从同行中移出】
-        if (changed > 0) {
-            events.publishEvent(new GatheringMomentsUnlinkedEvent(
-                    gatheringId, pendingIds, updatedAt
-            ));
-        }
-        log.info("已写入瞬间批量取消关联，gatheringId={}，userId={}，count={}", gatheringId, userId, changed);
+        // 3. 清空这批瞬间的同行归属，瞬间内容保留
+        Instant updatedAt = TimeUtils.now();
+        momentMapper.removeFromGatheringByUserIdAndGatheringId(userId, gatheringId, pendingIds, updatedAt);
+        // 4. 发布移出事件，收件箱等下游各自失效
+        events.publishEvent(new GatheringMomentsUnlinkedEvent(
+                gatheringId, pendingIds, updatedAt
+        ));
+        log.info("已写入瞬间批量取消关联，gatheringId={}，userId={}，count={}", gatheringId, userId, pendingIds.size());
     }
 
     /**
      * 浏览本人已加入的有效同行，分页后批量补齐数量。
+     *
+     * <p>流程：按游标分页查询本人有效同行 → 批量补齐创建者资料、成员数和瞬间数 → 组装摘要页。
+     * 只读查询，无副作用。</p>
+     *
      * @param request 已由 PageQuery 校验的分页参数
-     * @param userId 当前认证用户 ID
+     * @param userId  当前认证用户 ID
      * @return 按创建时间、ID 倒序的同行摘要页
      */
     @Transactional(readOnly = true)
     public ResultPage<GatheringSummaryResponse, GatheringListCursor> browseGatherings(
             PageRequest<GatheringListCursor> request, UUID userId) {
-        // 1. 按游标加载页大小加一条，成员与同行都必须有效。
-        List<Gathering> rows = findGatheringPage(request, userId);
-        boolean hasMore = rows.size() > request.limit();
-        List<Gathering> page = rows.subList(0, Math.min(rows.size(), request.limit()));
-        // 2. 只为实际返回的本页记录批量加载创建者资料和数量，再转换为摘要。
-        List<GatheringSummaryResponse> items = buildSummaries(page);
-        GatheringListCursor nextCursor = null;
-        if (hasMore) {
-            Gathering last = page.get(page.size() - 1);
-            nextCursor = new GatheringListCursor(last.getCreatedAt().toInstant(ZoneOffset.UTC), last.getId());
+        // 1. 按游标查本人加入且未解散的同行，按创建时间、ID 倒序，多取一条判断下一页
+        GatheringListCursor cursor = request.cursor();
+        Instant cursorTime = cursor == null ? null : cursor.createdAt();
+        UUID cursorId = cursor == null ? null : cursor.id();
+        List<Gathering> rows = gatheringMapper.selectPageAfterCursorByUserId(userId, cursorTime, cursorId, request.limit() + 1);
+        // 2. 空集直接返回
+        if (rows.isEmpty()) {
+            return ResultPage.empty();
         }
-        log.debug("浏览本人同行，userId={}，count={}，hasMore={}", userId, items.size(), hasMore);
-        return new ResultPage<>(items, nextCursor, hasMore);
+        // 3. 截出本页，批量补齐创建者资料、成员数和瞬间数组装摘要
+        List<Gathering> page = rows.subList(0, Math.min(rows.size(), request.limit()));
+        List<GatheringSummaryResponse> gatheringSummaryResponses = convertToSummaryResponses(page);
+        boolean hasMore = rows.size() > request.limit();
+        log.debug("浏览本人同行，userId={}，count={}，hasMore={}", userId, gatheringSummaryResponses.size(), hasMore);
+        return ResultPage.toResultPage(
+                gatheringSummaryResponses,
+                hasMore,
+                last -> new GatheringListCursor(last.createdAt(), last.id()));
     }
+
 
     /**
      * 有效成员读取同行详情，分页内容从各自入口读取。
+     *
+     * <p>流程：成员资格校验 → 补齐创建者资料、成员数和瞬间数 → 组装详情。
+     * 只读查询，无副作用。</p>
+     *
      * @param gatheringId 同行 ID
-     * @param userId 当前认证用户 ID
+     * @param userId      当前认证用户 ID
      * @return 同行信息、实际数量与创建者公开资料
+     * @throws BusinessException 同行不存在或已解散返回 404，非有效成员返回 403
      */
     @Transactional(readOnly = true)
-    public GatheringResponse getGathering(UUID gatheringId, UUID userId) {
-        // 先校验空间及成员资格，再加载完整展示信息。
-        Gathering gathering = requireMemberGathering(gatheringId, userId);
+    public GatheringDetailedResponse getGatheringInfo(UUID gatheringId, UUID userId) {
+        // 校验本人是有效成员，然后补齐创建者资料和数量，组装详情返回
+        Gathering gathering = gatheringAccessService.getMemberGathering(gatheringId, userId);
         log.debug("查看同行信息，gatheringId={}，userId={}", gatheringId, userId);
-        return loadMemberGatheringResponse(gathering);
+        return convertToDetailedResponse(gathering);
     }
 
     /**
      * 创建者全量修改基本信息，保存及响应加载在同一事务完成。
+     *
+     * <p>流程：创建者校验 → 覆盖名称、介绍并刷新修改时间 → 组装最新详情。
+     * 副作用：gathering 单表更新，介绍传 null 显式清空。</p>
+     *
      * @param gatheringId 同行 ID
-     * @param request 已校验名称、介绍，null 介绍表示清空
-     * @param userId 当前认证用户 ID
+     * @param request     已校验名称、介绍，null 介绍表示清空
+     * @param userId      当前认证用户 ID
      * @return 最新同行信息
+     * @throws BusinessException 同行不存在或已解散返回 404，非创建者返回 403
      */
     @Transactional
-    public GatheringResponse updateGathering(UUID gatheringId, UpdateGatheringRequest request, UUID userId) {
-        // 1. 校验有效同行和创建者权限，管理身份由创建者字段确定。
-        Gathering gathering = requireGathering(gatheringId);
-        if (!gathering.getCreatorUserId().equals(userId)) {
-            log.warn("修改同行被拒绝，gatheringId={}，userId={}，reason=非创建者", gatheringId, userId);
-            throw BusinessException.forbidden("只有创建者可以修改同行信息");
-        }
-        // 2. 显式保存允许编辑的字段，介绍 null 会清空数据库原值。
+    public GatheringDetailedResponse updateGathering(UUID gatheringId, UpdateGatheringRequest request, UUID userId) {
+        // 1. 加载同行并校验创建者身份；非创建者拦 403
+        Gathering gathering = gatheringAccessService.getCreatorGathering(gatheringId, userId);
+        // 2. 覆盖名称和介绍写库；介绍传 null 会把库里的介绍清掉，名称在请求侧已去首尾空白
         gathering.setName(request.name());
         gathering.setDescription(request.description());
-        gathering.setUpdatedAt(LocalDateTime.now(ZoneOffset.UTC).truncatedTo(ChronoUnit.MILLIS));
-        gatheringMapper.updateContent(gathering);
-        // 3. 响应加载失败时写入回滚，日志表示当前事务内完成写入。
-        GatheringResponse response = loadMemberGatheringResponse(gathering);
+        gathering.setUpdatedAt(TimeUtils.now());
+        gatheringMapper.updateContentById(gathering);
+        // 3. 用写入后的实体组装最新详情返回
+        GatheringDetailedResponse response = convertToDetailedResponse(gathering);
         log.info("已写入同行基本信息修改，gatheringId={}，userId={}", gatheringId, userId);
         return response;
     }
 
     /**
-     * 有效成员分页读取其他有效成员的公开资料。
+     * 有效成员分页读取同行成员的公开资料，列表包含本人。
+     *
+     * <p>流程：成员资格校验 → 按关系创建时间、用户 ID 游标分页 → 批量补齐用户资料 → 组装资料页。
+     * 只读查询，无副作用。</p>
+     *
      * @param gatheringId 同行 ID
-     * @param request 已校验的成员关系创建时间、用户 ID 游标
-     * @param userId 当前认证用户 ID
+     * @param request     已校验的成员关系创建时间、用户 ID 游标
+     * @param userId      当前认证用户 ID
      * @return 按成员关系创建时间、用户 ID 正序的公开资料页
+     * @throws BusinessException 同行不存在或已解散返回 404，非有效成员返回 403
      */
     @Transactional(readOnly = true)
     public ResultPage<PublicUserResponse, GatheringMemberCursor> browseMembers(
             UUID gatheringId, PageRequest<GatheringMemberCursor> request, UUID userId) {
-        // 1. 校验同行和访问资格，再按关系原创建时间分页。
-        requireMemberGathering(gatheringId, userId);
-        List<GatheringMember> rows = findMemberPage(gatheringId, request);
-        boolean hasMore = rows.size() > request.limit();
+        // 1. 加载同行并校验本人是有效成员
+        gatheringAccessService.getMemberGathering(gatheringId, userId);
+        // 2. 按关系创建时间、用户 ID 游标查成员关系，正序，多取一条判断下一页
+        GatheringMemberCursor cursor = request.cursor();
+        Instant cursorTime = cursor == null ? null : cursor.createdAt();
+        UUID cursorUserId = cursor == null ? null : cursor.userId();
+        List<GatheringMember> rows = gatheringMemberMapper.selectPageAfterCursorById(gatheringId, cursorTime, cursorUserId, request.limit() + 1);
+        // 2.1 空集直接返回
+        if (rows.isEmpty()) {
+            return ResultPage.empty();
+        }
+        // 3. 按本页成员批量查用户公开资料
         List<GatheringMember> page = rows.subList(0, Math.min(rows.size(), request.limit()));
-        // 2. 批量加载资料，保留关系顺序；查不到的资料保留为 null。
         List<UUID> userIds = page.stream().map(GatheringMember::getUserId).toList();
-        Map<UUID, PublicUserResponse> profiles = userService.getPublicUsers(userIds);
-        List<PublicUserResponse> items = userIds.stream().map(profiles::get).toList();
+        Map<UUID, PublicUserResponse> publicUserResponsesById = userService.getPublicUsers(userIds);
+        // 4. 保持成员顺序组装资料页，下一页游标取本页末条
+        List<PublicUserResponse> publicUserResponses = userIds.stream().map(publicUserResponsesById::get).toList();
+        boolean hasMore = rows.size() > request.limit();
         GatheringMemberCursor nextCursor = null;
         if (hasMore) {
             GatheringMember last = page.get(page.size() - 1);
-            nextCursor = new GatheringMemberCursor(last.getCreatedAt().toInstant(ZoneOffset.UTC), last.getUserId());
+            nextCursor = new GatheringMemberCursor(last.getCreatedAt(), last.getUserId());
         }
-        log.debug("浏览同行成员，gatheringId={}，userId={}，count={}，hasMore={}",
-                gatheringId, userId, items.size(), hasMore);
-        return new ResultPage<>(items, nextCursor, hasMore);
+        return ResultPage.toResultPage(publicUserResponses, hasMore, nextCursor);
     }
 
     /**
      * 创建同行与创建者成员关系，两类记录共同提交或回滚。
+     *
+     * <p>流程：生成同行记录并入库 → 写入创建者成员关系 → 组装详情。
+     * 副作用：gathering、gathering_member 同事务写入；邀请码唯一键冲突整批回滚并报 409。</p>
+     *
      * @param request 已通过名称及介绍校验的请求
-     * @param userId 当前登录用户 ID，由统一认证过滤器提供
+     * @param userId  当前登录用户 ID，由统一认证过滤器提供
      * @return 初始成员数为 1、瞬间数为 0 的同行信息，包含长期邀请码
+     * @throws BusinessException 邀请码生成冲突时返回 409，可重新创建
      */
     @Transactional
-    public GatheringResponse createGathering(CreateGatheringRequest request, UUID userId) {
-        // 1. 确认当前账号有效，并取得用于响应的公开资料与头像签名。
-        PublicUserResponse creator = userService.getPublicUser(userId);
-        LocalDateTime savedAt = LocalDateTime.now(ZoneOffset.UTC).truncatedTo(ChronoUnit.MILLIS);
-        // 2. 保存同行和创建者成员关系，任一步失败均回滚整个创建过程。
+    public GatheringDetailedResponse createGathering(CreateGatheringRequest request, UUID userId) {
+        // 1. 生成同行主记录入库：UUIDv7 和邀请码由服务端定，初始状态进行中、邀请开启
+        Instant savedAt = TimeUtils.now();
         Gathering gathering = saveNewGathering(request, userId, savedAt);
-        saveCreatorMembership(gathering.getId(), userId, savedAt);
-        // 3. 使用已知初始数量组装响应，日志表达事务内已完成写入。
-        GatheringResponse response = toResponse(gathering, creator, 1, 0);
+        // 2. 把创建者写成第一个有效成员
+        ensureMembership(gathering.getId(), userId);
+        // 3. 组装详情返回
+        GatheringDetailedResponse response = convertToDetailedResponse(gathering);
         log.info("已写入同行及创建者成员关系，gatheringId={}，userId={}", gathering.getId(), userId);
         return response;
     }
 
     /**
+     * 把已加载的同行、创建者资料和数量拼成详情响应，不查库。
+     *
+     * @param gathering    同行实体，用到状态、ID、名称、介绍、邀请码及创建修改时间
+     * @param creator      创建者公开资料，查不到时传 null，响应里保留 null
+     * @param memberCount  有效成员数，由调用方统计后传入
+     * @param momentCount  有效关联瞬间数，由调用方统计后传入
+     * @return 详情响应
+     */
+    private GatheringDetailedResponse convertToDetailedResponse(
+            Gathering gathering,
+            PublicUserResponse creator,
+            long memberCount,
+            long momentCount) {
+        return GatheringDetailedResponse.builder()
+                .status(gathering.getStatus())
+                .id(gathering.getId())
+                .name(gathering.getName())
+                .description(gathering.getDescription())
+                .creator(creator)
+                .memberCount(memberCount)
+                .momentCount(momentCount)
+                .inviteCode(gathering.getInviteCode())
+                .createdAt(gathering.getCreatedAt())
+                .updatedAt(gathering.getUpdatedAt())
+                .build();
+    }
+
+    /**
+     * 查库补齐创建者资料、成员数和瞬间数后拼成详情响应。
+     *
+     * <p>流程：查创建者公开资料 → 统计有效成员数 → 统计有效关联瞬间数 → 委托四参重载组装。
+     * 只读查询，无副作用。</p>
+     *
+     * @param gathering 有效同行实体
+     * @return 含实际数量与创建者资料的详情响应
+     */
+    private GatheringDetailedResponse convertToDetailedResponse(Gathering gathering) {
+        PublicUserResponse creator = userService.getPublicUser(gathering.getCreatorUserId());
+        long memberCount = gatheringMemberMapper.countByGatheringId(gathering.getId());
+        long momentCount = momentMapper.countByGatheringId(gathering.getId()); // TODO 这里直接持有别的mapper好吗？
+        return convertToDetailedResponse(gathering, creator, memberCount, momentCount);
+    }
+
+    /**
+     * 把已加载的同行、创建者资料和数量拼成列表摘要卡，不查库。
+     *
+     * @param gathering    同行实体，介绍可为 null
+     * @param creatorInfo  创建者公开资料，查不到时传 null，响应里保留 null
+     * @param memberCount  有效成员数，由调用方统计后传入
+     * @param momentCount  有效关联瞬间数，由调用方统计后传入
+     * @return 摘要响应；介绍预览取前 100 个 Unicode 码点，原介绍为 null 时预览为 null
+     */
+    private GatheringSummaryResponse convertToSummaryResponse(
+            Gathering gathering,
+            PublicUserResponse creatorInfo,
+            long memberCount,
+            long momentCount) {
+        String description = TextUtils.truncateByCodePoints(gathering.getDescription(), SUMMARY_DESCRIPTION_LENGTH);
+        return GatheringSummaryResponse.builder()
+                .status(gathering.getStatus())
+                .id(gathering.getId())
+                .name(gathering.getName())
+                .descriptionPreview(description)
+                .creator(creatorInfo)
+                .memberCount(memberCount)
+                .momentCount(momentCount)
+                .createdAt(gathering.getCreatedAt())
+                .build();
+    }
+
+
+    /**
+     * 批量把同行实体拼成列表摘要，一次补齐创建者资料和两类数量。
+     *
+     * <p>流程：按创建者去重批量查公开资料 → 批量统计成员数和瞬间数（无记录的同行计 0）→ 逐条组装摘要。
+     * 只读查询，无副作用。</p>
+     *
+     * @param gatherings 非空的同行实体列表，顺序即返回顺序
+     * @return 与入参一一对应的摘要列表，创建者资料缺失的 creator 为 null
+     */
+    private List<GatheringSummaryResponse> convertToSummaryResponses(List<Gathering> gatherings) {
+        Assert.notEmpty(gatherings, "至少传入一个 gatherings");
+        // 1. 获取创建者的资料
+        List<UUID> creatorIds = gatherings.stream().map(Gathering::getCreatorUserId).distinct().toList();
+        Map<UUID, PublicUserResponse> publicUsersByUserId = userService.getPublicUsers(creatorIds);
+        // 2. 获取同行的成员数量
+        List<UUID> gatheringIds = gatherings.stream().map(Gathering::getId).toList();
+        Map<UUID, Long> memberCountsByGatheringId = gatheringMemberMapper.countByGatheringIds(gatheringIds);
+        // 3. 获取同行的moment数量
+        Map<UUID, Long> momentCountsGatheringId = momentMapper.countByGatheringIds(gatheringIds);
+        // 4. 构造响应
+        return gatherings.stream().map(
+                gathering -> convertToSummaryResponse(
+                        gathering,
+                        publicUsersByUserId.get(gathering.getCreatorUserId()),
+                        memberCountsByGatheringId.get(gathering.getId()),
+                        momentCountsGatheringId.get(gathering.getId())
+                )
+        ).toList();
+    }
+
+    /**
+     * 构造成员新增候选记录，只填字段不入库。
+     *
+     * @param gatheringId 已确认有效的同行 ID
+     * @param userId      已确认有效的用户 ID
+     * @param savedAt     本次写入时间，UTC，同时给 createdAt 和 updatedAt
+     * @return 新 UUIDv7 的候选关系记录，deletedAt 为 null；最终全新插入还是恢复旧关系由 insertOrRestore 决定
+     */
+    private GatheringMember newMembership(UUID gatheringId, UUID userId, Instant savedAt) {
+        // 统一填好新关系的初始字段；最终是全新插入还是恢复已退出的旧关系，由 insertOrRestore 的唯一键冲突处理决定。
+        GatheringMember member = new GatheringMember();
+        member.setId(UuidCreator.getTimeOrderedEpoch());
+        member.setGatheringId(gatheringId);
+        member.setUserId(userId);
+        member.setCreatedAt(savedAt);
+        member.setUpdatedAt(savedAt);
+        return member;
+    }
+
+    /**
      * 根据长期邀请码预览加入目标，整个流程只读取数据。
+     *
+     * <p>流程：按邀请码加载可加入同行 → 校验本人当前成员标记 → 补齐创建者资料并组装预览。
+     * 只读查询，无副作用。</p>
+     *
      * @param request 已通过邀请码校验的查询参数
-     * @param userId 当前登录用户 ID
+     * @param userId  当前登录用户 ID
      * @return 目标基本信息、创建者公开资料和当前有效成员标记
      * @throws BusinessException 邀请码不存在、同行已解散或邀请关闭时返回 404
      */
     @Transactional(readOnly = true)
     public GatheringJoinPreviewResponse previewJoin(GatheringJoinPreviewRequest request, UUID userId) {
-        // 1. 根据当前邀请码定位未解散且开放邀请的同行，已结束仍允许加入。
-        Gathering gathering = requireJoinableGathering(request.inviteCode());
-        // 2. 查询有效成员关系与创建者资料，供前端选择进入或确认加入。
-        boolean isMember = gatheringMemberMapper.isActiveMember(gathering.getId(), userId);
+        // 1. 按邀请码加载可加入的同行：未解散、邀请开关还开着
+        String inviteCode = request.inviteCode();
+        Gathering gathering = gatheringAccessService.getJoinableGatheringByInviteCode(inviteCode);
+        // 2. 查本人成员标记和创建者资料，组装预览
+        boolean isMember = gatheringMemberMapper.existsByGatheringIdAndUserId(gathering.getId(), userId);
         PublicUserResponse creator = userService.getPublicUser(gathering.getCreatorUserId());
         log.debug("预览同行加入，gatheringId={}，userId={}，isMember={}", gathering.getId(), userId, isMember);
-        return new GatheringJoinPreviewResponse(gathering.getId(), gathering.getName(),
-                gathering.getDescription(), creator, isMember);
+        return GatheringJoinPreviewResponse.builder()
+                .id(gathering.getId())
+                .name(gathering.getName())
+                .description(gathering.getDescription())
+                .creator(creator)
+                .isMember(isMember)
+                .build();
     }
 
     /**
      * 确认加入同行：按提交时状态校验，建立或恢复成员关系后返回最新同行信息。
+     *
+     * <p>流程：按邀请码加载可加入同行 → 新增或恢复成员关系 → 组装详情。
+     * 副作用：gathering_member 同事务写入；已是有效成员时保持原关系不改时间。</p>
+     *
      * @param request 已通过邀请码校验的请求，支持直接调用
-     * @param userId 当前登录用户 ID，由统一认证过滤器提供
+     * @param userId  当前登录用户 ID，由统一认证过滤器提供
      * @return 当前同行信息和实际成员、瞬间数量；已是有效成员时返回现有结果
      * @throws BusinessException 邀请码不存在、同行已解散或邀请关闭时返回 404
      */
     @Transactional
-    public GatheringResponse joinGathering(JoinGatheringRequest request, UUID userId) {
-        // 1. 使用已认证身份，重新读取邀请码与邀请开关，不依赖先前预览。
-        Gathering gathering = requireJoinableGathering(request.inviteCode());
-        // 2. 已是成员时保持原样，否则新增或恢复唯一关系；原瞬间关联保持原样。
+    public GatheringDetailedResponse joinGathering(JoinGatheringRequest request, UUID userId) {
+        // 1. 按邀请码加载可加入的同行：未解散、邀请开关还开着
+        String inviteCode = request.inviteCode();
+        Gathering gathering = gatheringAccessService.getJoinableGatheringByInviteCode(inviteCode);
+        // 2. 新增或恢复成员关系；已是成员则原样保留
         ensureMembership(gathering.getId(), userId);
-        // 3. 读取当前有效数量与创建者资料，响应组装失败时成员写入一并回滚。
-        return loadGatheringResponse(gathering);
+        // 3. 组装详情返回
+        return convertToDetailedResponse(gathering);
     }
 
     /**
      * 凭同行 ID 和短码确认加入，全部校验与成员写入在一个数据库事务内完成。
-     * <p>流程：查询并校验目标 → 新增、恢复或沿用成员关系 → 组装当前同行信息。
-     * 附近预览只帮助发现目标，本方法直接根据数据库短码、邀请开关和创建时间判断加入资格。
+     *
+     * <p>流程：查询并校验目标（短码一致、邀请开启、创建未满 10 分钟）→ 新增、恢复或沿用成员关系 → 组装当前同行信息。
+     * 副作用：gathering_member 同事务写入。附近预览只帮助发现目标，本方法直接根据数据库短码、邀请开关和创建时间判断加入资格。</p>
+     *
      * @param request 已校验的同行 ID 与四位短码
-     * @param userId 统一认证过滤器提供的用户 ID
+     * @param userId  统一认证过滤器提供的用户 ID
      * @return 加入后的同行信息，重复加入保持原关系
+     * @throws BusinessException 同行失效、邀请关闭、短码不匹配或已过期时统一返回 404，防枚举
      */
     @Transactional
-    public GatheringResponse joinFromFaceToFace(JoinFaceToFaceRequest request, UUID userId) {
-        // 1. 一次查询校验目标，确认短码一致且邀请仍在有效时间内。
-        Gathering gathering = requireFaceToFaceGathering(request.gatheringId(), request.faceCode());
-        // 2. 复用成员新增与恢复规则，已有有效成员关系保持原样。
+    public GatheringDetailedResponse joinFromFaceToFace(JoinFaceToFaceRequest request, UUID userId) {
+        // 1. 按同行 ID 和短码加载可加入的同行：短码一致、邀请开启、创建未满 10 分钟
+        Gathering gathering = gatheringAccessService.getJoinableGatheringByFaceCode(
+                request.gatheringId(), request.faceCode());
+        // 2. 新增或恢复成员关系；已是成员则原样保留
         ensureMembership(gathering.getId(), userId);
-        // 3. 使用已加载的同行组装响应，成员写入与响应加载共同成功或回滚。
-        return loadGatheringResponse(gathering);
-    }
-
-    /**
-     * 校验用户能否向指定同行关联本人瞬间，由发布等业务在写入前调用。
-     * @param gatheringId 请求中已提供的同行 ID
-     * @param userId 当前登录用户 ID
-     * @throws BusinessException 同行不存在或已解散返回 404，已结束返回 400，非有效成员返回 403
-     */
-    public void validateMomentAssociation(UUID gatheringId, UUID userId) {
-        // 1. 查询有效同行，已解散记录由全局软删除配置过滤。
-        Gathering gathering = gatheringMapper.selectById(gatheringId);
-        if (gathering == null) {
-            log.debug("关联瞬间被拒绝，gatheringId={}，userId={}，reason=同行不存在或已解散", gatheringId, userId);
-            throw BusinessException.notFound("GATHERING_NOT_FOUND", "同行不存在或已解散");
-        }
-        // 2. 同行结束后保留原有内容，停止新增关联。
-        if (gathering.getStatus() == GatheringStatus.ENDED) {
-            log.debug("关联瞬间被拒绝，gatheringId={}，userId={}，reason=同行已结束", gatheringId, userId);
-            throw BusinessException.badRequest("GATHERING_ENDED", "同行已结束，无法添加瞬间");
-        }
-        // 3. 发布资格取决于有效成员关系，邀请开关仅控制新成员加入。
-        if (!gatheringMemberMapper.isActiveMember(gatheringId, userId)) {
-            log.warn("关联瞬间被拒绝，gatheringId={}，userId={}，reason=非有效成员", gatheringId, userId);
-            throw BusinessException.forbidden("只有同行有效成员可以添加瞬间");
-        }
-    }
-
-    /**
-     * 去重并批量确认瞬间有效且属于本人，供关联及取消关联共同使用。
-     * @param momentIds 已校验非空、元素非空的瞬间 ID
-     * @param userId 当前作者 ID
-     * @return 只含关联校验字段的瞬间列表，候选全部通过校验
-     */
-    private List<Moment> requireOwnedMoments(List<UUID> momentIds, UUID userId) {
-        // 查询限定作者和有效记录，返回数量少于去重候选即表示整批中存在无效项。
-        List<UUID> ids = momentIds.stream().distinct().toList();
-        List<Moment> moments = momentMapper.selectOwnedForGathering(userId, ids);
-        if (moments.size() != ids.size()) {
-            log.warn("批量关联操作被拒绝，userId={}，reason=瞬间不存在、已删除或非本人", userId);
-            throw BusinessException.invalidArgument("部分瞬间不存在、已删除或不属于本人");
-        }
-        return moments;
-    }
-
-    /**
-     * 确认整批瞬间均未关联其他同行，写入前调用。
-     * @param moments 已确认有效且属于本人的瞬间关联投影
-     * @param gatheringId 本次目标同行 ID
-     */
-    private void validateNoOtherGathering(List<Moment> moments, UUID gatheringId) {
-        // 已关联当前同行属于重复操作；其他同行关联必须先由用户主动解除。
-        boolean hasOtherGathering = moments.stream().anyMatch(moment -> moment.getGatheringId() != null
-                && !gatheringId.equals(moment.getGatheringId()));
-        if (hasOtherGathering) {
-            log.debug("批量关联被拒绝，gatheringId={}，reason=部分瞬间已关联其他同行", gatheringId);
-            throw BusinessException.conflict("MOMENT_ALREADY_ASSOCIATED", "部分瞬间已关联其他同行，请先取消原关联");
-        }
-    }
-
-    /**
-     * 读取有效同行并校验当前用户成员资格，供同行和内容读取入口共用。
-     * @param gatheringId 同行 ID
-     * @param userId 当前认证用户 ID
-     * @return 已确认有效且本人为有效成员的同行
-     */
-    public Gathering requireMemberGathering(UUID gatheringId, UUID userId) {
-        // 先确认同行有效，再确认当前关系，邀请开关及结束状态均不影响已加入成员查看。
-        Gathering gathering = requireGathering(gatheringId);
-        if (!gatheringMemberMapper.isActiveMember(gatheringId, userId)) {
-            log.warn("访问同行被拒绝，gatheringId={}，userId={}，reason=非有效成员", gatheringId, userId);
-            throw BusinessException.forbidden("只有同行有效成员可以查看");
-        }
-        return gathering;
-    }
-
-    /** 按首屏或后续页意图读取本人同行，分页参数已由请求边界校验。 */
-    private List<Gathering> findGatheringPage(PageRequest<GatheringListCursor> request, UUID userId) {
-        // 将游标转换为数据库 UTC 时间，首屏不提供边界。
-        GatheringListCursor cursor = request.cursor();
-        LocalDateTime cursorTime = cursor == null ? null : LocalDateTime.ofInstant(cursor.createdAt(), ZoneOffset.UTC);
-        UUID cursorId = cursor == null ? null : cursor.id();
-        return gatheringMapper.selectPage(userId, cursorTime, cursorId, request.limit() + 1);
-    }
-
-    /** 为非空本页批量加载创建者资料、成员数及瞬间数，空页直接返回空列表。 */
-    private List<GatheringSummaryResponse> buildSummaries(List<Gathering> page) {
-        // 零记录时跳过 IN 查询；无统计行表示当前数量为零。
-        if (page.isEmpty()) {
-            return List.of();
-        }
-        // 需要 creator momentCount memberCount
-        List<UUID> ids = page.stream().map(Gathering::getId).toList();
-        Map<UUID, Long> memberCounts = toCountMap(gatheringMemberMapper.countByGatherings(ids));
-        Map<UUID, Long> momentCounts = toCountMap(momentMapper.countByGatherings(ids));
-        List<UUID> creatorIds = page.stream().map(Gathering::getCreatorUserId).distinct().toList();
-        Map<UUID, PublicUserResponse> creators = userService.getPublicUsers(creatorIds);
-        return page.stream().map(gathering -> toSummaryResponse(gathering,
-                creators.get(gathering.getCreatorUserId()),
-                memberCounts.getOrDefault(gathering.getId(), 0L),
-                momentCounts.getOrDefault(gathering.getId(), 0L))).toList();
-    }
-
-    /** 将数据库分组统计投影转换为同行 ID 到数量的动态映射。 */
-    private Map<UUID, Long> toCountMap(List<GatheringCount> counts) {
-        // 每个同行由 GROUP BY 返回一行，无记录的同行在组装时解释为零。
-        return counts.stream().collect(Collectors.toMap(GatheringCount::getGatheringId, GatheringCount::getCount));
-    }
-
-    /** 仅转换已加载的同行、创建者资料和数量，介绍截取前 100 个 Unicode 码点，保留原实体。 */
-    private GatheringSummaryResponse toSummaryResponse(
-            Gathering gathering, PublicUserResponse creator, long memberCount, long momentCount) {
-        // 使用码点边界保留完整 emoji，null 介绍保持为空。
-        String description = gathering.getDescription();
-        if (description != null) {
-            int end = description.offsetByCodePoints(0, Math.min(SUMMARY_DESCRIPTION_LENGTH, description.codePointCount(0, description.length())));
-            description = description.substring(0, end);
-        }
-        return new GatheringSummaryResponse(gathering.getStatus(), gathering.getId(), gathering.getName(), description,
-                creator, memberCount, momentCount, gathering.getCreatedAt().toInstant(ZoneOffset.UTC));
-    }
-
-    /** 校验已查询同行的创建者身份，供结束、解散操作使用。 */
-    private void requireCreator(Gathering gathering, UUID userId) {
-        // 创建者身份来自同行主记录，其他成员无管理权限。
-        if (!userId.equals(gathering.getCreatorUserId())) {
-            log.warn("同行管理被拒绝，gatheringId={}，userId={}，reason=非创建者", gathering.getId(), userId);
-            throw BusinessException.forbidden("仅创建者可以操作");
-        }
-    }
-
-    /** 读取有效同行，软删除由全局配置过滤，缺失返回 404。 */
-    private Gathering requireGathering(UUID gatheringId) {
-        // 同行不存在和已解散使用统一业务语义。
-        Gathering gathering = gatheringMapper.selectById(gatheringId);
-        if (gathering == null) {
-            throw BusinessException.notFound("GATHERING_NOT_FOUND", "同行不存在或已解散");
-        }
-        return gathering;
-    }
-
-    /** 根据已校验的分页参数读取完整成员关系，供后续批量补齐资料。 */
-    private List<GatheringMember> findMemberPage(UUID gatheringId, PageRequest<GatheringMemberCursor> request) {
-        // 将游标转换为数据库 UTC 时间，首屏不提供边界。
-        GatheringMemberCursor cursor = request.cursor();
-        LocalDateTime cursorTime = cursor == null ? null : LocalDateTime.ofInstant(cursor.createdAt(), ZoneOffset.UTC);
-        UUID cursorUserId = cursor == null ? null : cursor.userId();
-        return gatheringMemberMapper.selectPage(gatheringId, cursorTime, cursorUserId, request.limit() + 1);
-    }
-
-    /** 已校验访问权限后，加载详情所需创建者及数量，创建者资料查不到时返回 null。 */
-    private GatheringResponse loadMemberGatheringResponse(Gathering gathering) {
-        // 创建者资料使用批量查询，查不到时 creator 为 null，同行信息仍正常返回。
-        PublicUserResponse creator = userService.getPublicUsers(List.of(gathering.getCreatorUserId())).get(gathering.getCreatorUserId());
-        long memberCount = gatheringMemberMapper.countActiveMembers(gathering.getId());
-        long momentCount = momentMapper.countByGathering(gathering.getId());
-        return toResponse(gathering, creator, memberCount, momentCount);
-    }
-
-    /**
-     * 从数据库校验面对面加入资格。
-     * @param gatheringId 用户选择的同行 ID
-     * @param faceCode 用户提交的四位短码
-     * @return 短码匹配、邀请开启且创建未满 10 分钟的同行
-     */
-    private Gathering requireFaceToFaceGathering(UUID gatheringId, String faceCode) {
-        // 同行软删除由 Mapper 过滤，短码永久保存但仅在创建后 10 分钟内可用于加入。
-        Gathering gathering = gatheringMapper.selectById(gatheringId);
-        Instant now = Instant.now();
-        if (gathering == null || !Boolean.TRUE.equals(gathering.getInviteEnabled())
-                || !faceCode.equals(gathering.getFaceCode())
-                || !gathering.getCreatedAt().toInstant(ZoneOffset.UTC).plus(FaceToFaceRules.WINDOW).isAfter(now)) {
-            log.debug("面对面加入校验失败，gatheringId={}，reason=同行失效、邀请关闭、短码不匹配或已过期", gatheringId);
-            throw BusinessException.notFound("FACE_TO_FACE_INVITATION_UNAVAILABLE", "同行不可加入、短码不匹配或邀请已过期");
-        }
-        return gathering;
-    }
-
-    /**
-     * 根据邀请码加载开放邀请的同行；结束操作会关闭邀请。
-     * @param inviteCode 已通过边界校验的长期邀请码
-     * @return 未解散且开放邀请的完整同行实体
-     * @throws BusinessException 目标不可加入时统一返回 404
-     */
-    private Gathering requireJoinableGathering(String inviteCode) {
-        // 邀请可用性取决于同行仍有效且邀请开启，软删除由 Mapper 过滤。
-        Gathering gathering = gatheringMapper.selectByInviteCode(inviteCode);
-        if (gathering == null || !Boolean.TRUE.equals(gathering.getInviteEnabled())) {
-            throw BusinessException.notFound("GATHERING_INVITATION_UNAVAILABLE", "邀请码无效、邀请已关闭或同行已解散");
-        }
-        return gathering;
+        // 3. 组装详情返回
+        return convertToDetailedResponse(gathering);
     }
 
     /**
      * 确保用户拥有有效成员关系，须在加入业务事务内调用。
+     *
+     * <p>已是有效成员时直接跳过，审计时间保持原样；已退出的恢复原关系（保留原 ID 与创建时间）。
+     * 副作用：gathering_member 新增或恢复一行，跟随外层事务。</p>
+     *
      * @param gatheringId 已校验可加入的同行 ID
-     * @param userId 统一认证过滤器提供的当前用户 ID
+     * @param userId      统一认证过滤器提供的当前用户 ID
      */
     private void ensureMembership(UUID gatheringId, UUID userId) {
         // 1. 普通重复请求直接使用现有关系，审计时间保持原样。
-        if (gatheringMemberMapper.isActiveMember(gatheringId, userId)) {
+        if (gatheringMemberMapper.existsByGatheringIdAndUserId(gatheringId, userId)) {
             log.debug("用户已在同行中，跳过重复加入，gatheringId={}，userId={}", gatheringId, userId);
             return;
         }
         // 2. 使用唯一索引完成新增或恢复，重叠请求也只保留一条关系。
-        LocalDateTime savedAt = LocalDateTime.now(ZoneOffset.UTC).truncatedTo(ChronoUnit.MILLIS);
-        gatheringMemberMapper.joinOrRestore(newMembership(gatheringId, userId, savedAt));
+        Instant savedAt = TimeUtils.now();
+        gatheringMemberMapper.insertOrRestore(newMembership(gatheringId, userId, savedAt));
         log.info("已写入同行成员加入，gatheringId={}，userId={}", gatheringId, userId);
     }
 
     /**
-     * 加载供有效成员查看的同行信息，调用方已完成业务访问校验。
-     * @param gathering 已确认有效且当前用户可访问的同行
-     * @return 包含实际数量与创建者公开资料的同行信息
-     */
-    private GatheringResponse loadGatheringResponse(Gathering gathering) {
-        // 从各自 Mapper 统计有效记录，复用公开资料和统一响应组装。
-        PublicUserResponse creator = userService.getPublicUser(gathering.getCreatorUserId());
-        long memberCount = gatheringMemberMapper.countActiveMembers(gathering.getId());
-        long momentCount = momentMapper.countByGathering(gathering.getId());
-        return toResponse(gathering, creator, memberCount, momentCount);
-    }
-
-    /**
-     * 保存进行中且开放邀请的同行。
+     * 组装并插入新同行主记录：服务端生成 UUIDv7 ID 和唯一长期邀请码，状态固定进行中、邀请开启。
+     *
+     * <p>副作用：往 gathering 表插一行，跟随外层事务；邀请码撞唯一索引时整批回滚并抛 409。</p>
+     *
      * @param request 已校验并整理名称的请求
-     * @param userId 已确认有效的创建者 ID
-     * @param savedAt 本次写入统一使用的 UTC 毫秒时间
-     * @return 已保存的同行，邀请码冲突时抛出业务异常供客户端重试
+     * @param userId  已确认有效的创建者 ID
+     * @param savedAt 本次写入时间，UTC，同时给 createdAt 和 updatedAt
+     * @return 插入后的同行实体，供成员写入和响应组装复用
      */
-    private Gathering saveNewGathering(CreateGatheringRequest request, UUID userId, LocalDateTime savedAt) {
+    private Gathering saveNewGathering(CreateGatheringRequest request, UUID userId, Instant savedAt) {
         // 1. 身份、UUIDv7、初始状态和长期邀请码均由服务端确定。
         Gathering gathering = new Gathering();
         gathering.setId(UuidCreator.getTimeOrderedEpoch());
@@ -622,49 +610,4 @@ public class GatheringService {
         return gathering;
     }
 
-    /**
-     * 保存创建者的有效成员关系，须在创建同行的事务内调用。
-     * @param gatheringId 当前事务中新建的同行 ID
-     * @param userId 已确认有效的创建者 ID
-     * @param savedAt 与同行主记录一致的 UTC 毫秒时间
-     */
-    private void saveCreatorMembership(UUID gatheringId, UUID userId, LocalDateTime savedAt) {
-        // 创建者同时是普通成员，后续成员查询统一通过成员表判断。
-        gatheringMemberMapper.insert(newMembership(gatheringId, userId, savedAt));
-    }
-
-    /**
-     * 构造成员新增候选记录；恢复时由 Mapper 保留原关系 ID 与创建时间。
-     * @param gatheringId 已确认有效的同行 ID
-     * @param userId 已确认有效的用户 ID
-     * @param savedAt 本次写入的 UTC 毫秒时间
-     * @return 带新 UUIDv7、创建及修改时间的有效成员候选记录
-     */
-    private GatheringMember newMembership(UUID gatheringId, UUID userId, LocalDateTime savedAt) {
-        // 统一成员初始字段，创建与加入分别选择直接新增或新增/恢复。
-        GatheringMember member = new GatheringMember();
-        member.setId(UuidCreator.getTimeOrderedEpoch());
-        member.setGatheringId(gatheringId);
-        member.setUserId(userId);
-        member.setCreatedAt(savedAt);
-        member.setUpdatedAt(savedAt);
-        return member;
-    }
-
-    /**
-     * 将已加载的数据组装为同行响应。
-     * @param gathering 已确认有效的同行
-     * @param creator 已加载的创建者公开资料
-     * @param memberCount 有效成员数量，创建时直接传入 1
-     * @param momentCount 有效关联瞬间数量，创建时直接传入 0
-     * @return 时间转换为 UTC Instant 的同行信息
-     */
-    private GatheringResponse toResponse(Gathering gathering, PublicUserResponse creator,
-                                         long memberCount, long momentCount) {
-        // 数量由具体业务确定，统一转换数据库时间和响应字段。s
-        return new GatheringResponse(gathering.getStatus(), gathering.getId(), gathering.getName(), gathering.getDescription(),
-                creator, memberCount, momentCount, gathering.getInviteCode(),
-                gathering.getCreatedAt().toInstant(ZoneOffset.UTC),
-                gathering.getUpdatedAt().toInstant(ZoneOffset.UTC));
-    }
 }
