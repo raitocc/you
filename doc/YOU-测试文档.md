@@ -114,3 +114,24 @@ tests:
 | **`@AfterEach` 方法**  | `/**\n * 【在每个测试之后】：<清理说明>\n */`     | 如 `【在每个测试之后】：清理测试夹具与动态发布产生的数据库测试数据` |
 | **`@Test` 方法**       | `/**\n * <YAML comment 字段 对应测试项的>\n */`   | 必须与 YAML 中该用例的 `comment` 字面保持一致                |
 | **私有辅助方法**       | `/**\n * 【辅助方法】：<方法职责说明>\n */`       | -                                                            |
+
+## 记录
+
+| 功能             | 总数   | 通过   | 失败  |
+| ---------------- | ------ | ------ | ----- |
+| 发布瞬间         | 8      | 5      | 3     |
+| 编辑瞬间         | 5      | 5      | 0     |
+| 删除瞬间         | 4      | 3      | 1     |
+| 浏览自己的瞬间流 | 5      | 5      | 0     |
+| 浏览“与你有关”   | 5      | 5      | 0     |
+| 查看瞬间详情     | 7      | 6      | 1     |
+| **合计**         | **34** | **29** | **5** |
+
+| 失败用例                                                     | 实际结果                                                     |
+| ------------------------------------------------------------ | ------------------------------------------------------------ |
+| [纯图片发布 (line 36)](/D:/Files/Github/you/you-backend/src/test/java/com/you/youbackend/moment/CreateMomentCustomerTest.java:36) | 正文返回两个空格，预期为空字符串。                           |
+| [发布时关联同行并分享到两个圈子 (line 86)](/D:/Files/Github/you/you-backend/src/test/java/com/you/youbackend/moment/CreateMomentCustomerTest.java:86) | 同行里能查到瞬间，两个圈子的分享列表都没有该瞬间。           |
+| [有一个目标圈子不可用时发布 (line 122)](/D:/Files/Github/you/you-backend/src/test/java/com/you/youbackend/moment/CreateMomentCustomerTest.java:122) | 接口仍返回 `201`，作者列表出现了新瞬间，预期整次发布被拒绝。 |
+| [删除瞬间后关联引用失效 (line 18)](/D:/Files/Github/you/you-backend/src/test/java/com/you/youbackend/moment/DeleteMomentCustomerTest.java:18) | 各入口已隐藏被删除的瞬间，但数据库中的时光、同行和圈子引用仍有效。 |
+| [作者查看完整瞬间详情 (line 24)](/D:/Files/Github/you/you-backend/src/test/java/com/you/youbackend/moment/BrowseMomentDetailCustomerTest.java:24) | 图文正常返回，但缺少关联的同行、圈子，以及编辑、删除和分享的权限信息。 |
+
