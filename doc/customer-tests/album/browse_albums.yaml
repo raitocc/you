@@ -1,0 +1,80 @@
+# A02 浏览时光
+## 约定
+### 1. 数据隔离：每条用例独立初始化与清理数据，用例间互不影响。
+### 2. 实体标识前缀：
+#### - A, B, C, D：已注册测试用户（未显式声明 authenticated: false 时，默认已登录）。
+#### - IMG1~IMG3：图片资源标识（readyImages 为已就绪图片）。
+#### - M1~M3：瞬间标识（author 为作者，未声明 status 时默认有效）。
+#### - AL1~AL4：时光标识（owner 为所有者，未声明 status 时默认有效）。
+### 3. 变量引用：as: <var> 保存当前步骤输出；$<var>.<field> 引用其字段值（如 $result.id）。
+### 4. 断言视角：browse* 动作断言持久化后的可见结果，列表中的 ID 按展示顺序排列。
+### 5. 相同创建时间下，AL 标识的数字后缀表示时光 ID 的相对大小。
+id: ALBUM-BROWSE
+module: album
+
+tests:
+  - name: shouldListOnlyOwnActiveAlbumsWhenUserOpensAlbumList
+    comment: 用户拥有多个时光时，浏览本人时光列表，成功
+    given:
+      user: A
+      albums:
+        - {id: AL1, owner: A, name: "旅行记录", createdAt: "2026-11-20T10:00:00Z"}
+        - {id: AL2, owner: A, name: "日常记录", createdAt: "2026-11-21T10:00:00Z"}
+        - {id: AL3, owner: B, name: "他人时光", createdAt: "2026-11-22T10:00:00Z"}
+        - {id: AL4, owner: A, name: "已删除时光", status: deleted, createdAt: "2026-11-23T10:00:00Z"}
+    steps:
+      - {actor: A, action: browseAlbums, as: list}
+    then:
+      list: {success: true, itemIds: [AL2, AL1], hasMore: false, nextCursor: null}
+
+  - name: shouldShowCoverAndValidMomentCountWhenAlbumCardIsLoaded
+    comment: 时光包含有效瞬间和封面时，浏览本人时光列表并查看卡片摘要，成功
+    given:
+      user: A
+      readyImages: [IMG1]
+      moments:
+        - {id: M1, author: A, content: "第一天", memoryTime: "2026-11-18T10:00:00Z"}
+        - {id: M2, author: A, content: "第二天", memoryTime: "2026-11-19T10:00:00Z"}
+        - {id: M3, author: A, content: "已删除的记录", status: deleted, memoryTime: "2026-11-20T10:00:00Z"}
+      albums:
+        - {id: AL1, owner: A, name: "海边旅行", cover: IMG1, momentIds: [M1, M2, M3]}
+    steps:
+      - {actor: A, action: browseAlbums, as: list}
+    then:
+      list:
+        success: true
+        items:
+          - {id: AL1, name: "海边旅行", cover: IMG1, momentCount: 2, organizeMode: manual}
+
+  - name: shouldContinueByCreationOrderWhenCreationTimesAreEqual
+    comment: 创建时间相同的多个时光跨页浏览时，按游标继续浏览本人时光列表，成功
+    given:
+      user: A
+      albums:
+        - {id: AL1, owner: A, name: "较早创建", createdAt: "2026-11-21T10:00:00Z"}
+        - {id: AL2, owner: A, name: "较小 ID", createdAt: "2026-11-21T10:00:00Z"}
+        - {id: AL3, owner: A, name: "较大 ID", createdAt: "2026-11-21T10:00:00Z"}
+    steps:
+      - {actor: A, action: browseAlbums, limit: 2, as: first}
+      - {actor: A, action: browseAlbums, limit: 2, cursor: $first.nextCursor, as: second}
+    then:
+      first: {success: true, itemIds: [AL3, AL2], hasMore: true}
+      second: {success: true, itemIds: [AL1], hasMore: false, nextCursor: null}
+
+  - name: shouldReturnEmptyListWhenUserHasNoActiveAlbum
+    comment: 用户没有有效时光时，浏览本人时光列表，成功
+    given:
+      user: A
+      albums: [{id: AL1, owner: A, name: "已删除时光", status: deleted}]
+    steps:
+      - {actor: A, action: browseAlbums, as: list}
+    then:
+      list: {success: true, items: [], hasMore: false, nextCursor: null}
+
+  - name: shouldRejectBrowsingAlbumsWhenUserIsUnauthenticated
+    comment: 用户未登录时，浏览本人时光列表，失败
+    given: {user: A, authenticated: false}
+    steps:
+      - {actor: A, action: browseAlbums, as: result}
+    then:
+      result: {success: false, error: UNAUTHORIZED}

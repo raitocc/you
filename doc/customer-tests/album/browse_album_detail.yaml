@@ -1,0 +1,119 @@
+# A03 查看时光详情
+## 约定
+### 1. 数据隔离：每条用例独立初始化与清理数据，用例间互不影响。
+### 2. 实体标识前缀：
+#### - A, B, C, D：已注册测试用户（未显式声明 authenticated: false 时，默认已登录）。
+#### - IMG1~IMG3：图片资源标识（readyImages 为已就绪图片）。
+#### - M1~M3：瞬间标识（author 为作者，未声明 status 时默认有效）。
+#### - AL1, AL2：时光标识（owner 为所有者，未声明 status 时默认有效）。
+### 3. 变量引用：as: <var> 保存当前步骤输出；$<var>.<field> 引用其字段值（如 $result.id）。
+### 4. 断言视角：browse* 动作断言持久化后的可见结果，列表中的 ID 按展示顺序排列。
+### 5. 时光线按记忆时间、发布时间、瞬间 ID 正序排列；记忆时间和发布时间相同时，M 标识的数字后缀表示瞬间 ID 的相对大小。
+id: ALBUM-BROWSE-DETAIL
+module: album
+
+tests:
+  - name: shouldShowAlbumInfoAndOrderedTimelineWhenOwnerOpensAlbum
+    comment: 时光所有者打开包含多个瞬间的时光时，查看时光信息和时光线，成功
+    given:
+      user: A
+      readyImages: [IMG1]
+      moments:
+        - {id: M1, author: A, content: "第二天", memoryTime: "2026-11-19T10:00:00Z"}
+        - {id: M2, author: A, content: "第一天", memoryTime: "2026-11-18T10:00:00Z"}
+        - {id: M3, author: A, content: "第三天", memoryTime: "2026-11-20T10:00:00Z"}
+      albums:
+        - {id: AL1, owner: A, name: "旅行记录", description: "三天的旅行", cover: IMG1, momentIds: [M1, M2, M3]}
+    steps:
+      - {actor: A, action: browseAlbumDetail, albumId: AL1, as: detail}
+      - {actor: A, action: browseAlbumMoments, albumId: AL1, as: timeline}
+    then:
+      detail:
+        success: true
+        id: AL1
+        name: "旅行记录"
+        description: "三天的旅行"
+        cover: IMG1
+        organizeMode: manual
+        momentCount: 3
+      timeline: {success: true, itemIds: [M2, M1, M3], hasMore: false, nextCursor: null}
+
+  - name: shouldReturnEmptyTimelineWhenAlbumHasNoMoments
+    comment: 时光尚未加入任何瞬间时，所有者查看时光详情，成功
+    given:
+      user: A
+      albums: [{id: AL1, owner: A, name: "空时光", momentIds: []}]
+    steps:
+      - {actor: A, action: browseAlbumDetail, albumId: AL1, as: detail}
+      - {actor: A, action: browseAlbumMoments, albumId: AL1, as: timeline}
+    then:
+      detail: {success: true, name: "空时光", momentCount: 0}
+      timeline: {success: true, items: [], hasMore: false, nextCursor: null}
+
+  - name: shouldExcludeDeletedMomentAndKeepCountConsistentWhenOwnerOpensAlbum
+    comment: 时光中包含已删除瞬间时，所有者查看时光详情，成功
+    given:
+      user: A
+      moments:
+        - {id: M1, author: A, content: "仍然有效", memoryTime: "2026-11-18T10:00:00Z"}
+        - {id: M2, author: A, content: "已删除的记录", status: deleted, memoryTime: "2026-11-19T10:00:00Z"}
+      albums:
+        - {id: AL1, owner: A, name: "旅行记录", momentIds: [M1, M2]}
+    steps:
+      - {actor: A, action: browseAlbumDetail, albumId: AL1, as: detail}
+      - {actor: A, action: browseAlbumMoments, albumId: AL1, as: timeline}
+      - {actor: A, action: browseAlbums, as: list}
+    then:
+      detail: {success: true, momentCount: 1}
+      timeline: {itemIds: [M1]}
+      list: {items: [{id: AL1, momentCount: 1}]}
+
+  - name: shouldContinueTimelineWithoutDuplicatesWhenMemoryTimesAreEqual
+    comment: 多个瞬间记忆时间相同时，按游标继续浏览时光线，成功
+    given:
+      user: A
+      moments:
+        - {id: M1, author: A, content: "较小 ID", memoryTime: "2026-11-20T10:00:00Z", createdAt: "2026-11-21T10:00:00Z"}
+        - {id: M2, author: A, content: "中间 ID", memoryTime: "2026-11-20T10:00:00Z", createdAt: "2026-11-21T10:00:00Z"}
+        - {id: M3, author: A, content: "较大 ID", memoryTime: "2026-11-20T10:00:00Z", createdAt: "2026-11-21T10:00:00Z"}
+      albums:
+        - {id: AL1, owner: A, name: "旅行记录", momentIds: [M1, M2, M3]}
+    steps:
+      - {actor: A, action: browseAlbumMoments, albumId: AL1, limit: 2, as: first}
+      - {actor: A, action: browseAlbumMoments, albumId: AL1, limit: 2, cursor: $first.nextCursor, as: second}
+    then:
+      first: {success: true, itemIds: [M1, M2], hasMore: true}
+      second: {success: true, itemIds: [M3], hasMore: false, nextCursor: null}
+
+  - name: shouldDenyAlbumDetailWhenReaderIsNotOwner
+    comment: 非所有者按时光标识打开他人时光时，查看时光详情，失败
+    given:
+      user: B
+      moments: [{id: M1, author: A, content: "他人的记录"}]
+      albums: [{id: AL1, owner: A, name: "旅行记录", momentIds: [M1]}]
+    steps:
+      - {actor: B, action: browseAlbumDetail, albumId: AL1, as: detail}
+      - {actor: B, action: browseAlbumMoments, albumId: AL1, as: timeline}
+    then:
+      detail: {success: false, error: FORBIDDEN, contentReturned: false}
+      timeline: {success: false, error: FORBIDDEN, contentReturned: false}
+
+  - name: shouldDenyAlbumDetailWhenAlbumIsDeleted
+    comment: 时光已被所有者删除时，所有者查看该时光详情，失败
+    given:
+      user: A
+      albums: [{id: AL1, owner: A, name: "已删除时光", status: deleted}]
+    steps:
+      - {actor: A, action: browseAlbumDetail, albumId: AL1, as: detail}
+      - {actor: A, action: browseAlbumMoments, albumId: AL1, as: timeline}
+    then:
+      detail: {success: false, error: ALBUM_NOT_FOUND, contentReturned: false}
+      timeline: {success: false, error: ALBUM_NOT_FOUND, contentReturned: false}
+
+  - name: shouldRejectBrowsingAlbumDetailWhenUserIsUnauthenticated
+    comment: 用户未登录时，查看时光详情，失败
+    given: {user: A, authenticated: false, albums: [{id: AL1, owner: A, name: "旅行记录"}]}
+    steps:
+      - {actor: A, action: browseAlbumDetail, albumId: AL1, as: result}
+    then:
+      result: {success: false, error: UNAUTHORIZED, contentReturned: false}

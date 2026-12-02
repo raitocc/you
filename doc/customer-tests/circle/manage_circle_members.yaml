@@ -1,0 +1,142 @@
+# C10 成员管理
+## 约定
+### 1. 数据隔离：每条测试用例独立初始化与清理数据，用例间互不影响。
+### 2. 实体标识前缀：
+#### - A, B, C, D：已注册测试用户（未显式声明 authenticated: false 时，默认已登录）。
+#### - C1, C2：圈子标识（creator 为创建者，members 为有效成员，leftMembers 为主动退出成员，restrictedMembers 为被移除且受限成员，未声明 status 时默认正常）。
+#### - M1~M4：瞬间标识（author 为作者，未声明 status 时默认有效）。
+#### - S1, S2：圈子分享标识（objectType 为 moment/album，objectId 为原内容，sharer 为分享者，source 为目标圈子，status: revoked 表示已撤回）。
+### 3. 变量引用：as: <var> 保存当前步骤输出；$<var>.<field> 引用其字段值（如 $result.id）。
+### 4. 断言视角：browse* 动作断言持久化后的可见结果，列表中的 ID 按展示顺序排列。
+### 5. 有效成员可查看成员；仅创建者可移除成员、查看或解除加入限制，移除后其圈内分享失效并限制再次加入；members 数组顺序即成员加入时间顺序。
+id: CIRCLE-MANAGE-MEMBERS
+module: circle
+
+tests:
+  - name: shouldAllowMemberToViewMembersWhenCircleIsAccessible
+    comment: 普通成员查看圈子成员时，查看成员列表，成功
+    given:
+      user: B
+      circles: [{id: C1, creator: A, name: "旅行圈", members: [A, B]}]
+    steps:
+      - {actor: B, action: browseCircleDetail, circleId: C1, as: detail}
+      - {actor: B, action: browseCircleJoinRestrictions, circleId: C1, as: restrictions}
+    then:
+      detail:
+        success: true
+        memberCount: 2
+        members:
+          - {user: A, isCreator: true}
+          - {user: B, isCreator: false}
+      restrictions: {success: false, error: FORBIDDEN}
+
+  - name: shouldRemoveMemberAndWithdrawSharesWhenCreatorRemovesMember
+    comment: 圈子创建者移除普通成员，成功
+    given:
+      user: A
+      circles: [{id: C1, creator: A, name: "旅行圈", inviteCode: "INVITE-C1", members: [A, B]}]
+      moments: [{id: M1, author: B, content: "一起看展"}]
+      shares:
+        - {id: S1, objectType: moment, objectId: M1, sharer: B, source: C1}
+    steps:
+      - {actor: A, action: removeCircleMember, circleId: C1, userId: B, as: result}
+      - {actor: B, action: browseCircleDetail, circleId: C1, as: removedView}
+      - {actor: A, action: browseCircleDetail, circleId: C1, as: detail}
+      - {actor: A, action: browseCircleShares, circleId: C1, as: feed}
+      - {actor: A, action: browseCircleJoinRestrictions, circleId: C1, as: restrictions}
+      - {actor: B, action: previewCircleJoin, inviteCode: "INVITE-C1", as: preview}
+      - {actor: B, action: browseYours, as: yours}
+    then:
+      result: {success: true}
+      removedView: {success: false, error: CIRCLE_NOT_FOUND, contentReturned: false}
+      detail: {success: true, memberCount: 1}
+      feed: {success: true, items: []}
+      restrictions: {success: true, userIds: [B]}
+      preview: {success: false, error: JOIN_RESTRICTED}
+      yours: {success: true, itemIds: [M1]}
+
+  - name: shouldRejectRemovingCreatorWhenTargetIsSelf
+    comment: 圈子创建者尝试移除自己，失败
+    given:
+      user: A
+      circles: [{id: C1, creator: A, name: "旅行圈", members: [A, B]}]
+    steps:
+      - {actor: A, action: removeCircleMember, circleId: C1, userId: A, as: result}
+      - {actor: A, action: browseCircleDetail, circleId: C1, as: detail}
+    then:
+      result: {success: false, error: FORBIDDEN}
+      detail: {success: true, memberCount: 2}
+
+  - name: shouldRejectRemovingMemberWhenUserIsNotCreator
+    comment: 普通成员移除其他成员，失败
+    given:
+      user: B
+      circles: [{id: C1, creator: A, name: "旅行圈", members: [A, B, C]}]
+    steps:
+      - {actor: B, action: removeCircleMember, circleId: C1, userId: C, as: result}
+      - {actor: A, action: browseCircleDetail, circleId: C1, as: detail}
+    then:
+      result: {success: false, error: FORBIDDEN}
+      detail: {success: true, memberCount: 3}
+
+  - name: shouldRejectRemovingUserWhenTargetIsNotMember
+    comment: 目标用户不是圈子成员时，移除圈子成员，失败
+    given:
+      user: A
+      circles: [{id: C1, creator: A, name: "旅行圈", members: [A]}]
+    steps:
+      - {actor: A, action: removeCircleMember, circleId: C1, userId: B, as: result}
+    then:
+      result: {success: false, error: TARGET_UNAVAILABLE}
+
+  - name: shouldKeepRestrictionWhenCreatorRemovesRestrictedMemberAgain
+    comment: 目标用户已被移除并仍受加入限制时，创建者再次移除该成员，成功
+    given:
+      user: A
+      circles: [{id: C1, creator: A, name: "旅行圈", members: [A], restrictedMembers: [B]}]
+    steps:
+      - {actor: A, action: removeCircleMember, circleId: C1, userId: B, as: result}
+      - {actor: A, action: browseCircleJoinRestrictions, circleId: C1, as: restrictions}
+    then:
+      result: {success: true}
+      restrictions: {success: true, userIds: [B]}
+
+  - name: shouldListRestrictedUsersWhenCreatorOpensRestrictionList
+    comment: 圈子存在被移除并限制加入的用户时，创建者查看加入限制，成功
+    given:
+      user: A
+      circles: [{id: C1, creator: A, name: "旅行圈", members: [A], restrictedMembers: [B]}]
+    steps:
+      - {actor: A, action: browseCircleJoinRestrictions, circleId: C1, as: restrictions}
+    then:
+      restrictions: {success: true, userIds: [B]}
+
+  - name: shouldAllowUserToJoinWhenCreatorClearsRestriction
+    comment: 创建者解除用户的加入限制时，该用户重新加入圈子，成功
+    given:
+      user: A
+      circles:
+        - {id: C1, creator: A, name: "旅行圈", inviteCode: "INVITE-C1", members: [A], restrictedMembers: [B]}
+    steps:
+      - {actor: A, action: clearCircleJoinRestriction, circleId: C1, userId: B, as: cleared}
+      - {actor: A, action: browseCircleJoinRestrictions, circleId: C1, as: restrictions}
+      - {actor: B, action: previewCircleJoin, inviteCode: "INVITE-C1", as: preview}
+      - {actor: B, action: joinCircle, inviteCode: "INVITE-C1", as: joined}
+      - {actor: A, action: browseCircleDetail, circleId: C1, as: detail}
+    then:
+      cleared: {success: true}
+      restrictions: {success: true, userIds: []}
+      preview: {success: true, circle: {id: C1}, isMember: false}
+      joined: {success: true}
+      detail: {success: true, memberCount: 2}
+
+  - name: shouldRejectRemovingMemberWhenUserIsUnauthenticated
+    comment: 用户未登录时，移除圈子成员，失败
+    given:
+      user: A
+      authenticated: false
+      circles: [{id: C1, creator: A, name: "旅行圈", members: [A, B]}]
+    steps:
+      - {actor: A, action: removeCircleMember, circleId: C1, userId: B, as: result}
+    then:
+      result: {success: false, error: UNAUTHORIZED}

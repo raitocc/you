@@ -1,0 +1,148 @@
+# U02 个人资料
+## 约定
+### 1. 数据隔离：每条测试用例独立初始化与清理数据，用例间互不影响。
+### 2. 实体标识前缀：
+#### - A, B, C, D：已注册测试用户（username 为登录账号，password 为已知密码，nickname 为初始昵称，avatar 为头像；未显式声明 authenticated: false 时，默认已登录）。
+#### - users：用户夹具，声明 id、username、password、nickname 和 avatar。
+#### - IMG1~IMG3：图片资源标识（readyImages 为已就绪图片，failedImages 为上传失败的附件）。
+#### - G1：同行标识（members 为有效成员）。
+### 3. 变量引用：as: <var> 保存当前步骤输出；$<var>.<field> 引用其字段值（如 $result.id）。
+### 4. 断言视角：browse* 动作断言持久化后的可见结果，列表中的 ID 按展示顺序排列。
+### 5. updateProfile 全量提交昵称和头像，头像传 null 移除；昵称去除首尾空白后保存，公开资料只包含 id、nickname 和 avatarUrl。
+id: USER-PROFILE
+module: user
+
+tests:
+  - name: shouldShowCurrentProfileWhenUserIsAuthenticated
+    comment: 已登录用户查看本人资料时，查看个人资料，成功
+    given:
+      user: A
+      users: [{id: A, username: "alice_2026", password: "aaaa1111", nickname: "小橘"}]
+    steps:
+      - {actor: A, action: browseCurrentUser, as: profile}
+    then:
+      profile:
+        success: true
+        id: A
+        username: "alice_2026"
+        nickname: "小橘"
+        avatar: null
+        avatarUrl: null
+        passwordReturned: false
+
+  - name: shouldRejectBrowsingCurrentProfileWhenUserIsUnauthenticated
+    comment: 用户未登录时，查看本人资料，失败
+    given: {user: A, authenticated: false}
+    steps:
+      - {actor: A, action: browseCurrentUser, as: result}
+    then:
+      result: {success: false, error: UNAUTHORIZED}
+
+  - name: shouldUpdateNicknameAndAvatarWhenUserUpdatesProfile
+    comment: 用户修改昵称并选择有效头像时，更新个人资料，成功
+    given:
+      user: A
+      readyImages: [IMG1]
+      users: [{id: A, username: "alice_2026", password: "aaaa1111", nickname: "小橘"}]
+    steps:
+      - {actor: A, action: updateProfile, nickname: "  新昵称  ", avatar: IMG1, as: result}
+      - {actor: A, action: browseCurrentUser, as: profile}
+    then:
+      result:
+        success: true
+        id: A
+        username: "alice_2026"
+        nickname: "新昵称"
+        avatar: IMG1
+        avatarUrlPresent: true
+      profile:
+        success: true
+        id: A
+        username: "alice_2026"
+        nickname: "新昵称"
+        avatar: IMG1
+        avatarUrlPresent: true
+
+  - name: shouldClearAvatarWhenUserSubmitsNull
+    comment: 用户移除头像并保留昵称时，更新个人资料，成功
+    given:
+      user: A
+      readyImages: [IMG1]
+      users: [{id: A, username: "alice_2026", password: "aaaa1111", nickname: "小橘", avatar: IMG1}]
+    steps:
+      - {actor: A, action: updateProfile, nickname: "小橘", avatar: null, as: result}
+      - {actor: A, action: browseCurrentUser, as: profile}
+    then:
+      result: {success: true, nickname: "小橘", avatar: null, avatarUrl: null}
+      profile: {success: true, nickname: "小橘", avatar: null, avatarUrl: null}
+
+  - name: shouldAllowDuplicateNicknameWhenUserUpdatesProfile
+    comment: 用户将昵称改成其他账号已使用的昵称时，更新个人资料，成功
+    given:
+      user: A
+      users:
+        - {id: A, username: "alice_2026", password: "aaaa1111", nickname: "小橘"}
+        - {id: B, username: "bob_2026", password: "bbbb1111", nickname: "阿橘"}
+    steps:
+      - {actor: A, action: updateProfile, nickname: "阿橘", avatar: null, as: result}
+      - {actor: A, action: browseCurrentUser, as: profile}
+      - {actor: B, action: browseCurrentUser, as: otherProfile}
+    then:
+      result: {success: true, nickname: "阿橘"}
+      profile: {success: true, nickname: "阿橘"}
+      otherProfile: {success: true, nickname: "阿橘"}
+
+  - name: shouldRejectUpdateWhenNicknameIsBlank
+    comment: 用户将昵称修改为空白时，更新个人资料，失败
+    given:
+      user: A
+      users: [{id: A, username: "alice_2026", password: "aaaa1111", nickname: "小橘"}]
+    steps:
+      - {actor: A, action: updateProfile, nickname: "   ", avatar: null, as: result}
+      - {actor: A, action: browseCurrentUser, as: profile}
+    then:
+      result: {success: false, error: INVALID_ARGUMENT}
+      profile: {success: true, nickname: "小橘", avatar: null}
+
+  - name: shouldKeepOldAvatarWhenReplacementIsUnusable
+    comment: 用户提交不可用的替换头像时，更新个人资料，失败
+    given:
+      user: A
+      readyImages: [IMG1]
+      failedImages: [IMG2]
+      users: [{id: A, username: "alice_2026", password: "aaaa1111", nickname: "小橘", avatar: IMG1}]
+    steps:
+      - {actor: A, action: updateProfile, nickname: "新昵称", avatar: IMG2, as: result}
+      - {actor: A, action: browseCurrentUser, as: profile}
+    then:
+      result: {success: false, error: FILE_NOT_USABLE}
+      profile: {success: true, nickname: "小橘", avatar: IMG1}
+
+  - name: shouldRejectUpdateWhenUserIsUnauthenticated
+    comment: 用户未登录时，修改个人资料，失败
+    given:
+      user: A
+      authenticated: false
+      users: [{id: A, username: "alice_2026", password: "aaaa1111", nickname: "小橘"}]
+    steps:
+      - {actor: A, action: updateProfile, nickname: "新昵称", avatar: null, as: result}
+    then:
+      result: {success: false, error: UNAUTHORIZED}
+
+  - name: shouldExposeOnlyPublicProfileWhenOtherUserReadsMemberList
+    comment: 用户已更新昵称和头像时，其他成员查看成员列表，成功
+    given:
+      user: B
+      readyImages: [IMG1]
+      users:
+        - {id: A, username: "alice_2026", password: "aaaa1111", nickname: "公开昵称", avatar: IMG1}
+        - {id: B, username: "bob_2026", password: "bbbb1111", nickname: "阿橘"}
+      gatherings: [{id: G1, creator: A, members: [A, B]}]
+    steps:
+      - {actor: B, action: browseGatheringMembers, gatheringId: G1, as: members}
+    then:
+      members:
+        success: true
+        items:
+          - {id: A, nickname: "公开昵称", avatarUrlPresent: true, usernameReturned: false}
+          - {id: B, nickname: "阿橘", avatarUrl: null, usernameReturned: false}

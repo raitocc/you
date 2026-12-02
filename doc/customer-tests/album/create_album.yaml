@@ -1,0 +1,142 @@
+# A01 手动创建时光
+## 约定
+### 1. 数据隔离：每条用例独立初始化与清理数据，用例间互不影响。
+### 2. 实体标识前缀：
+#### - A, B, C, D：已注册测试用户（未显式声明 authenticated: false 时，默认已登录）。
+#### - IMG1~IMG3：图片资源标识（readyImages 为已就绪图片，failedImages 为上传失败的附件）。
+#### - M1~M3：瞬间标识（author 为作者，未声明 status 时默认有效）。
+#### - AL1, AL2：时光标识（owner 为所有者，未声明 status 时默认有效）。
+### 3. 变量引用：as: <var> 保存当前步骤输出；$<var>.<field> 引用其字段值（如 $result.id）。
+### 4. 断言视角：browse* 动作断言持久化后的可见结果，列表中的 ID 按展示顺序排列。
+### 5. 相同创建时间下，AL 标识的数字后缀表示时光 ID 的相对大小。
+id: ALBUM-CREATE
+module: album
+
+tests:
+  - name: shouldCreateEmptyAlbumWhenNoMomentIsSelected
+    comment: 用户已登录时，不选择任何瞬间创建空时光，成功
+    given: {user: A, authenticated: true}
+    steps:
+      - {actor: A, action: createAlbum, name: "周末散步", momentIds: [], as: result}
+      - {actor: A, action: browseAlbums, as: albums}
+    then:
+      result:
+        success: true
+        name: "周末散步"
+        description: null
+        cover: null
+        organizeMode: manual
+        momentCount: 0
+      albums: {itemIds: [$result.id]}
+
+  - name: shouldCreateAlbumWithSelectedMomentsAndCoverWhenInputIsValid
+    comment: 用户已登录并选择本人有效瞬间和封面时，手动创建时光，成功
+    given:
+      user: A
+      readyImages: [IMG1]
+      moments:
+        - {id: M1, author: A, content: "第一天", memoryTime: "2026-11-18T10:00:00Z"}
+        - {id: M2, author: A, content: "第二天", memoryTime: "2026-11-19T10:00:00Z"}
+    steps:
+      - actor: A
+        action: createAlbum
+        name: "旅行记录"
+        description: "三天的旅行"
+        cover: IMG1
+        momentIds: [M2, M1]
+        as: result
+      - {actor: A, action: browseAlbumDetail, albumId: $result.id, as: detail}
+      - {actor: A, action: browseAlbumMoments, albumId: $result.id, as: timeline}
+    then:
+      result:
+        success: true
+        name: "旅行记录"
+        description: "三天的旅行"
+        cover: IMG1
+        organizeMode: manual
+        momentCount: 2
+      detail: {name: "旅行记录", description: "三天的旅行", cover: IMG1, momentCount: 2}
+      timeline: {itemIds: [M1, M2]}
+
+  - name: shouldKeepSingleReferenceWhenSameMomentIsSelectedMoreThanOnce
+    comment: 用户重复选择同一瞬间时，手动创建时光，成功
+    given:
+      user: A
+      moments:
+        - {id: M1, author: A, content: "第一天", memoryTime: "2026-11-18T10:00:00Z"}
+        - {id: M2, author: A, content: "第二天", memoryTime: "2026-11-19T10:00:00Z"}
+    steps:
+      - {actor: A, action: createAlbum, name: "旅行记录", momentIds: [M2, M2, M1], as: result}
+      - {actor: A, action: browseAlbumMoments, albumId: $result.id, as: timeline}
+    then:
+      result: {success: true, momentCount: 2}
+      timeline: {itemIds: [M1, M2], hasMore: false, nextCursor: null}
+
+  - name: shouldAllowDuplicateNameWhenUserAlreadyHasSameNamedAlbum
+    comment: 用户已有同名时光时，再创建同名时光，成功
+    given:
+      user: A
+      albums: [{id: AL1, owner: A, name: "旅行记录", createdAt: "2026-11-20T10:00:00Z"}]
+    steps:
+      - {actor: A, action: createAlbum, name: "旅行记录", momentIds: [], as: result}
+      - {actor: A, action: browseAlbums, as: albums}
+    then:
+      result: {success: true, name: "旅行记录", organizeMode: manual, momentCount: 0}
+      albums: {itemIds: [$result.id, AL1]}
+
+  - name: shouldRejectCreationWhenNameIsBlank
+    comment: 时光名称为空白时，手动创建时光，失败
+    given: {user: A, authenticated: true}
+    steps:
+      - {actor: A, action: createAlbum, name: "   ", momentIds: [], as: result}
+      - {actor: A, action: browseAlbums, as: albums}
+    then:
+      result: {success: false, error: INVALID_ARGUMENT}
+      albums: {items: []}
+
+  - name: shouldRejectCreationWhenSelectedMomentIsNotOwned
+    comment: 选择的瞬间不属于当前用户时，手动创建时光，失败
+    given:
+      user: A
+      authenticated: true
+      moments: [{id: M1, author: B, content: "别人的瞬间"}]
+    steps:
+      - {actor: A, action: createAlbum, name: "旅行记录", momentIds: [M1], as: result}
+      - {actor: A, action: browseAlbums, as: albums}
+    then:
+      result: {success: false, error: INVALID_ARGUMENT}
+      albums: {items: []}
+
+  - name: shouldRejectCreationWhenSelectedMomentIsDeleted
+    comment: 选择的瞬间已被作者删除时，手动创建时光，失败
+    given:
+      user: A
+      authenticated: true
+      moments: [{id: M1, author: A, content: "已删除的记录", status: deleted}]
+    steps:
+      - {actor: A, action: createAlbum, name: "旅行记录", momentIds: [M1], as: result}
+      - {actor: A, action: browseAlbums, as: albums}
+    then:
+      result: {success: false, error: INVALID_ARGUMENT}
+      albums: {items: []}
+
+  - name: shouldRejectCreationWhenCoverIsUnavailable
+    comment: 封面图片上传失败时，手动创建时光，失败
+    given:
+      user: A
+      authenticated: true
+      failedImages: [IMG2]
+    steps:
+      - {actor: A, action: createAlbum, name: "旅行记录", cover: IMG2, momentIds: [], as: result}
+      - {actor: A, action: browseAlbums, as: albums}
+    then:
+      result: {success: false, error: FILE_NOT_USABLE}
+      albums: {items: []}
+
+  - name: shouldRejectCreationWhenUserIsUnauthenticated
+    comment: 用户未登录时，手动创建时光，失败
+    given: {user: A, authenticated: false}
+    steps:
+      - {actor: A, action: createAlbum, name: "旅行记录", momentIds: [], as: result}
+    then:
+      result: {success: false, error: UNAUTHORIZED}

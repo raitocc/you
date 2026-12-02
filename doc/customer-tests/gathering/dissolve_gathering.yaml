@@ -1,0 +1,108 @@
+# G11 解散同行
+## 约定
+### 1. 数据隔离：每条测试用例独立初始化与清理数据，用例间互不影响。
+### 2. 实体标识前缀：
+#### - A, B, C, D：已注册测试用户（未显式声明 authenticated: false 时，默认已登录）。
+#### - G1, G2：同行标识（creator 为创建者，也是当前管理者；members 为有效成员；未声明 status 时默认进行中）。
+#### - M1~M4：瞬间标识（author 为作者，未声明 status 时默认有效）。
+### 3. 变量引用：as: <var> 保存当前步骤输出；$<var>.<field> 引用其字段值（如 $result.id）。
+### 4. 断言视角：browse* 动作断言持久化后的可见结果，列表中的 ID 按展示顺序排列。
+### 5. 解散后同行不可访问、邀请失效、全部瞬间关联解除，原瞬间保留；解散后不可恢复。
+id: GATHERING-DISSOLVE
+module: gathering
+
+tests:
+  - name: shouldDissolveGatheringAndKeepMomentsWhenCreatorDissolvesIt
+    comment: 同行管理者解散进行中的同行时，解散同行，成功
+    given:
+      user: A
+      gatherings: [{id: G1, creator: A, name: "旅行记录", members: [A, B], momentIds: [M1, M2]}]
+      moments:
+        - {id: M1, author: A, content: "第一天", memoryTime: "2026-11-18T10:00:00Z"}
+        - {id: M2, author: B, content: "第二天", memoryTime: "2026-11-19T10:00:00Z"}
+    steps:
+      - {actor: A, action: dissolveGathering, gatheringId: G1, as: result}
+      - {actor: A, action: browseGatherings, as: ownerList}
+      - {actor: B, action: browseGatherings, as: memberList}
+      - {actor: A, action: browseGatheringDetail, gatheringId: G1, as: detail}
+      - {actor: A, action: browseGatheringMembers, gatheringId: G1, as: members}
+      - {actor: A, action: browseGatheringMoments, gatheringId: G1, as: moments}
+      - {actor: A, action: browseYours, as: ownerMoments}
+      - {actor: B, action: browseYours, as: memberMoments}
+    then:
+      result: {success: true}
+      ownerList: {success: true, items: []}
+      memberList: {success: true, items: []}
+      detail: {success: false, error: GATHERING_NOT_FOUND, contentReturned: false}
+      members: {success: false, error: GATHERING_NOT_FOUND, contentReturned: false}
+      moments: {success: false, error: GATHERING_NOT_FOUND, contentReturned: false}
+      ownerMoments: {success: true, itemIds: [M1]}
+      memberMoments: {success: true, itemIds: [M2]}
+
+  - name: shouldAllowMomentToBeLinkedAgainWhenGatheringIsDissolved
+    comment: 同行解散后原瞬间仍有效时，作者将瞬间关联到新同行，成功
+    given:
+      user: A
+      gatherings: [{id: G1, creator: A, name: "旅行记录", members: [A], momentIds: [M1]}]
+      moments: [{id: M1, author: A, content: "旅行照片", memoryTime: "2026-11-18T10:00:00Z"}]
+    steps:
+      - {actor: A, action: dissolveGathering, gatheringId: G1, as: dissolved}
+      - {actor: A, action: createGathering, name: "新的旅行", description: null, as: newGathering}
+      - {actor: A, action: addGatheringMoments, gatheringId: $newGathering.id, momentIds: [M1], as: linked}
+      - {actor: A, action: browseGatheringMoments, gatheringId: $newGathering.id, as: moments}
+    then:
+      dissolved: {success: true}
+      newGathering: {success: true, name: "新的旅行"}
+      linked: {success: true}
+      moments: {success: true, itemIds: [M1]}
+
+  - name: shouldDissolveEndedGatheringWhenCreatorChoosesIt
+    comment: 同行已结束时，管理者解散该同行，成功
+    given:
+      user: A
+      gatherings: [{id: G1, creator: A, name: "旧旅行", status: ended, members: [A, B]}]
+    steps:
+      - {actor: A, action: dissolveGathering, gatheringId: G1, as: result}
+      - {actor: A, action: browseGatheringDetail, gatheringId: G1, as: detail}
+      - {actor: B, action: browseGatheringDetail, gatheringId: G1, as: memberDetail}
+    then:
+      result: {success: true}
+      detail: {success: false, error: GATHERING_NOT_FOUND}
+      memberDetail: {success: false, error: GATHERING_NOT_FOUND}
+
+  - name: shouldRejectDissolvingWhenUserIsNotManager
+    comment: 普通成员解散同行时，解散同行，失败
+    given:
+      user: B
+      gatherings: [{id: G1, creator: A, name: "旅行记录", members: [A, B]}]
+    steps:
+      - {actor: B, action: dissolveGathering, gatheringId: G1, as: result}
+      - {actor: A, action: browseGatheringDetail, gatheringId: G1, as: detail}
+    then:
+      result: {success: false, error: FORBIDDEN}
+      detail: {success: true, name: "旅行记录"}
+
+  - name: shouldInvalidateInvitationWhenCreatorDissolvesGathering
+    comment: 同行已被管理者解散时，受邀人通过原邀请码加入该同行，失败
+    given:
+      user: A
+      gatherings: [{id: G1, creator: A, name: "旅行记录", inviteCode: "INVITE-G1", members: [A]}]
+    steps:
+      - {actor: A, action: dissolveGathering, gatheringId: G1, as: result}
+      - {actor: B, action: previewGatheringJoin, inviteCode: "INVITE-G1", as: preview}
+      - {actor: B, action: joinGathering, inviteCode: "INVITE-G1", as: joined}
+    then:
+      result: {success: true}
+      preview: {success: false, error: GATHERING_INVITATION_UNAVAILABLE}
+      joined: {success: false, error: GATHERING_INVITATION_UNAVAILABLE}
+
+  - name: shouldRejectDissolvingWhenUserIsUnauthenticated
+    comment: 用户未登录时，解散自己的同行，失败
+    given:
+      user: A
+      authenticated: false
+      gatherings: [{id: G1, creator: A, name: "旅行记录", members: [A]}]
+    steps:
+      - {actor: A, action: dissolveGathering, gatheringId: G1, as: result}
+    then:
+      result: {success: false, error: UNAUTHORIZED}

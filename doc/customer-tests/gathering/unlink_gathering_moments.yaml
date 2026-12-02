@@ -1,0 +1,126 @@
+# G07 取消瞬间关联
+## 约定
+### 1. 数据隔离：每条测试用例独立初始化与清理数据，用例间互不影响。
+### 2. 实体标识前缀：
+#### - A, B, C, D：已注册测试用户（未显式声明 authenticated: false 时，默认已登录）。
+#### - G1, G2：同行标识（creator 为创建者，也是当前管理者；members 为有效成员；momentIds 为已关联瞬间）。
+#### - M1~M4：瞬间标识（author 为作者，未声明 status 时默认有效）。
+### 3. 变量引用：as: <var> 保存当前步骤输出；$<var>.<field> 引用其字段值（如 $result.id）。
+### 4. 断言视角：browse* 动作断言持久化后的可见结果，列表中的 ID 按展示顺序排列。
+### 5. 移出只解除瞬间与当前同行的关联，原瞬间保留，其他同行或时光的关联不受影响；作者可移出本人瞬间，管理者可移出当前同行内任意瞬间。
+id: GATHERING-UNLINK-MOMENTS
+module: gathering
+
+tests:
+  - name: shouldRemoveOnlySelectedMomentsWhenAuthorAdjustsContent
+    comment: 瞬间作者移出本人在同行中的部分瞬间时，取消瞬间关联，成功
+    given:
+      user: A
+      gatherings: [{id: G1, creator: A, name: "旅行记录", members: [A, B], momentIds: [M1, M2]}]
+      moments:
+        - {id: M1, author: A, content: "第一天", memoryTime: "2026-11-18T10:00:00Z"}
+        - {id: M2, author: A, content: "第二天", memoryTime: "2026-11-19T10:00:00Z"}
+    steps:
+      - {actor: A, action: removeGatheringMoments, gatheringId: G1, momentIds: [M1], as: result}
+      - {actor: A, action: browseGatheringDetail, gatheringId: G1, as: detail}
+      - {actor: A, action: browseGatheringMoments, gatheringId: G1, as: moments}
+      - {actor: A, action: browseYours, as: yours}
+    then:
+      result: {success: true}
+      detail: {success: true, momentCount: 1}
+      moments: {success: true, itemIds: [M2]}
+      yours: {success: true, itemIds: [M2, M1]}
+
+  - name: shouldRemoveAnyMomentWhenManagerAdjustsContent
+    comment: 同行管理者移出其他成员关联的瞬间时，取消瞬间关联，成功
+    given:
+      user: A
+      gatherings: [{id: G1, creator: A, name: "旅行记录", members: [A, B], momentIds: [M1, M2]}]
+      moments:
+        - {id: M1, author: A, content: "第一天", memoryTime: "2026-11-18T10:00:00Z"}
+        - {id: M2, author: B, content: "第二天", memoryTime: "2026-11-19T10:00:00Z"}
+    steps:
+      - {actor: A, action: removeGatheringMoments, gatheringId: G1, momentIds: [M2], as: result}
+      - {actor: A, action: browseGatheringMoments, gatheringId: G1, as: moments}
+      - {actor: B, action: browseYours, as: authorMoments}
+    then:
+      result: {success: true}
+      moments: {success: true, itemIds: [M1]}
+      authorMoments: {success: true, itemIds: [M2]}
+
+  - name: shouldKeepStateWhenAuthorRetriesRemoval
+    comment: 瞬间已移出当前同行时，作者重试取消关联，成功
+    given:
+      user: A
+      gatherings: [{id: G1, creator: A, name: "旅行记录", members: [A], momentIds: [M1]}]
+      moments: [{id: M1, author: A, content: "第一天", memoryTime: "2026-11-18T10:00:00Z"}]
+    steps:
+      - {actor: A, action: removeGatheringMoments, gatheringId: G1, momentIds: [M1], as: first}
+      - {actor: A, action: removeGatheringMoments, gatheringId: G1, momentIds: [M1], as: retry}
+      - {actor: A, action: browseGatheringMoments, gatheringId: G1, as: moments}
+    then:
+      first: {success: true}
+      retry: {success: true}
+      moments: {success: true, items: []}
+
+  - name: shouldRemoveMomentWhenGatheringHasEnded
+    comment: 同行已结束时，作者移出本人在该同行中的瞬间，成功
+    given:
+      user: A
+      gatherings: [{id: G1, creator: A, name: "旧旅行", status: ended, members: [A, B], momentIds: [M1]}]
+      moments: [{id: M1, author: A, content: "最后一天", memoryTime: "2026-11-20T10:00:00Z"}]
+    steps:
+      - {actor: A, action: removeGatheringMoments, gatheringId: G1, momentIds: [M1], as: result}
+      - {actor: A, action: browseGatheringMoments, gatheringId: G1, as: moments}
+    then:
+      result: {success: true}
+      moments: {success: true, items: []}
+
+  - name: shouldRejectRemovalWhenUserIsNotMember
+    comment: 非成员移出同行中的瞬间时，取消瞬间关联，失败
+    given:
+      user: C
+      gatherings: [{id: G1, creator: A, name: "旅行记录", members: [A], momentIds: [M1]}]
+      moments: [{id: M1, author: A, content: "第一天", memoryTime: "2026-11-18T10:00:00Z"}]
+    steps:
+      - {actor: C, action: removeGatheringMoments, gatheringId: G1, momentIds: [M1], as: result}
+      - {actor: A, action: browseGatheringMoments, gatheringId: G1, as: moments}
+    then:
+      result: {success: false, error: FORBIDDEN}
+      moments: {success: true, itemIds: [M1]}
+
+  - name: shouldRejectRemovalWhenOrdinaryMemberRemovesAnotherAuthorsMoment
+    comment: 普通成员移出他人发布的瞬间时，取消瞬间关联，失败
+    given:
+      user: B
+      gatherings: [{id: G1, creator: A, name: "旅行记录", members: [A, B], momentIds: [M1]}]
+      moments: [{id: M1, author: A, content: "第一天", memoryTime: "2026-11-18T10:00:00Z"}]
+    steps:
+      - {actor: B, action: removeGatheringMoments, gatheringId: G1, momentIds: [M1], as: result}
+      - {actor: A, action: browseGatheringMoments, gatheringId: G1, as: moments}
+    then:
+      result: {success: false, error: FORBIDDEN}
+      moments: {success: true, itemIds: [M1]}
+
+  - name: shouldRejectRemovalWhenGatheringIsDissolved
+    comment: 同行已被解散时，作者移出本人在该同行中的瞬间，失败
+    given:
+      user: A
+      gatherings: [{id: G1, creator: A, name: "已解散同行", status: dissolved, members: [A], momentIds: []}]
+      moments: [{id: M1, author: A, content: "第一天"}]
+    steps:
+      - {actor: A, action: removeGatheringMoments, gatheringId: G1, momentIds: [M1], as: result}
+    then:
+      result: {success: false, error: GATHERING_NOT_FOUND}
+
+  - name: shouldRejectRemovalWhenUserIsUnauthenticated
+    comment: 用户未登录时，移出本人在同行中的瞬间，失败
+    given:
+      user: A
+      authenticated: false
+      gatherings: [{id: G1, creator: A, name: "旅行记录", members: [A], momentIds: [M1]}]
+      moments: [{id: M1, author: A, content: "第一天"}]
+    steps:
+      - {actor: A, action: removeGatheringMoments, gatheringId: G1, momentIds: [M1], as: result}
+    then:
+      result: {success: false, error: UNAUTHORIZED}

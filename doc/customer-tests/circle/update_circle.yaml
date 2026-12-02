@@ -1,0 +1,129 @@
+# C09 编辑圈子信息
+## 约定
+### 1. 数据隔离：每条测试用例独立初始化与清理数据，用例间互不影响。
+### 2. 实体标识前缀：
+#### - A, B, C, D：已注册测试用户（未显式声明 authenticated: false 时，默认已登录）。
+#### - C1, C2：圈子标识（creator 为创建者，members 为有效成员，未声明 status 时默认正常）。
+#### - IMG1~IMG3：图片资源标识（readyImages 为已就绪图片，failedImages 为上传失败的附件）。
+### 3. 变量引用：as: <var> 保存当前步骤输出；$<var>.<field> 引用其字段值（如 $result.id）。
+### 4. 断言视角：browse* 动作断言持久化后的可见结果，列表中的 ID 按展示顺序排列。
+### 5. 编辑为全量保存：名称必填，介绍和头像可显式传 null 清空；只修改基础信息。
+id: CIRCLE-UPDATE
+module: circle
+
+tests:
+  - name: shouldSaveDisplayInfoWhenCreatorUpdatesCompleteFields
+    comment: 圈子创建者修改名称、介绍和头像时，编辑圈子信息，成功
+    given:
+      user: A
+      readyImages: [IMG1, IMG2]
+      circles:
+        - {id: C1, creator: A, name: "旅行圈", description: "旧的介绍", avatar: IMG1, members: [A, B]}
+    steps:
+      - actor: A
+        action: updateCircle
+        circleId: C1
+        name: "海边圈子"
+        description: "新的介绍"
+        avatar: IMG2
+        as: result
+      - {actor: A, action: browseCircleDetail, circleId: C1, as: detail}
+      - {actor: A, action: browseCircles, as: list}
+    then:
+      result: {success: true}
+      detail:
+        success: true
+        name: "海边圈子"
+        description: "新的介绍"
+        avatar: IMG2
+        memberCount: 2
+      list: {success: true, items: [{id: C1, name: "海边圈子"}]}
+
+  - name: shouldClearDescriptionAndAvatarWhenCreatorSubmitsNull
+    comment: 圈子创建者清空介绍和头像时，编辑圈子信息，成功
+    given:
+      user: A
+      readyImages: [IMG1]
+      circles:
+        - {id: C1, creator: A, name: "旅行圈", description: "旧的介绍", avatar: IMG1, members: [A]}
+    steps:
+      - {actor: A, action: updateCircle, circleId: C1, name: "旅行圈", description: null, avatar: null, as: result}
+      - {actor: A, action: browseCircleDetail, circleId: C1, as: detail}
+    then:
+      result: {success: true}
+      detail: {success: true, description: null, avatar: null, avatarUrlPresent: true}
+
+  - name: shouldAllowDuplicateNameWhenCreatorRenamesCircle
+    comment: 圈子创建者将圈子改成与自己另一个圈子相同的名称时，编辑圈子信息，成功
+    given:
+      user: A
+      circles:
+        - {id: C1, creator: A, name: "旅行圈", members: [A]}
+        - {id: C2, creator: A, name: "日常圈", members: [A]}
+    steps:
+      - {actor: A, action: updateCircle, circleId: C1, name: "日常圈", description: null, avatar: null, as: result}
+      - {actor: A, action: browseCircleDetail, circleId: C1, as: first}
+      - {actor: A, action: browseCircleDetail, circleId: C2, as: second}
+    then:
+      result: {success: true}
+      first: {success: true, name: "日常圈"}
+      second: {success: true, name: "日常圈"}
+
+  - name: shouldRejectUpdateWhenNameIsBlank
+    comment: 圈子名称修改为空白时，编辑圈子信息，失败
+    given:
+      user: A
+      circles: [{id: C1, creator: A, name: "旅行圈", description: "旧的介绍", members: [A]}]
+    steps:
+      - {actor: A, action: updateCircle, circleId: C1, name: "   ", description: "新的介绍", avatar: null, as: result}
+      - {actor: A, action: browseCircleDetail, circleId: C1, as: detail}
+    then:
+      result: {success: false, error: INVALID_ARGUMENT}
+      detail: {success: true, name: "旅行圈", description: "旧的介绍"}
+
+  - name: shouldRejectUpdateWhenReaderIsNotCreator
+    comment: 普通成员修改圈子信息时，编辑圈子信息，失败
+    given:
+      user: B
+      circles: [{id: C1, creator: A, name: "旅行圈", description: "旧的介绍", members: [A, B]}]
+    steps:
+      - {actor: B, action: updateCircle, circleId: C1, name: "被改名的圈子", description: "被改写的介绍", avatar: null, as: result}
+      - {actor: A, action: browseCircleDetail, circleId: C1, as: detail}
+    then:
+      result: {success: false, error: FORBIDDEN}
+      detail: {success: true, name: "旅行圈", description: "旧的介绍"}
+
+  - name: shouldKeepPriorInfoWhenReplacementAvatarIsUnavailable
+    comment: 提交的替换头像不可用时，编辑圈子信息，失败
+    given:
+      user: A
+      readyImages: [IMG1]
+      failedImages: [IMG2]
+      circles: [{id: C1, creator: A, name: "旅行圈", description: "旧的介绍", avatar: IMG1, members: [A]}]
+    steps:
+      - {actor: A, action: updateCircle, circleId: C1, name: "海边圈子", description: "新的介绍", avatar: IMG2, as: result}
+      - {actor: A, action: browseCircleDetail, circleId: C1, as: detail}
+    then:
+      result: {success: false, error: FILE_NOT_USABLE}
+      detail: {success: true, name: "旅行圈", description: "旧的介绍", avatar: IMG1}
+
+  - name: shouldRejectUpdateWhenCircleIsDissolved
+    comment: 圈子已被解散时，创建者修改圈子信息，失败
+    given:
+      user: A
+      circles: [{id: C1, creator: A, name: "已解散圈子", status: dissolved, members: [A]}]
+    steps:
+      - {actor: A, action: updateCircle, circleId: C1, name: "尝试恢复", description: "新的介绍", avatar: null, as: result}
+    then:
+      result: {success: false, error: CIRCLE_NOT_FOUND}
+
+  - name: shouldRejectUpdateWhenUserIsUnauthenticated
+    comment: 用户未登录时，修改自己的圈子信息，失败
+    given:
+      user: A
+      authenticated: false
+      circles: [{id: C1, creator: A, name: "旅行圈", members: [A]}]
+    steps:
+      - {actor: A, action: updateCircle, circleId: C1, name: "海边圈子", description: "新的介绍", avatar: null, as: result}
+    then:
+      result: {success: false, error: UNAUTHORIZED}

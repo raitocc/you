@@ -1,0 +1,69 @@
+# C12 解散圈子
+## 约定
+### 1. 数据隔离：每条测试用例独立初始化与清理数据，用例间互不影响。
+### 2. 实体标识前缀：
+#### - A, B, C, D：已注册测试用户（未显式声明 authenticated: false 时，默认已登录）。
+#### - C1, C2：圈子标识（creator 为创建者，members 为有效成员，未声明 status 时默认正常）。
+#### - M1~M4：瞬间标识（author 为作者，未声明 status 时默认有效）。
+#### - S1, S2：圈子分享标识（objectType 为 moment/album，objectId 为原内容，sharer 为分享者，source 为目标圈子，status: revoked 表示已撤回）。
+### 3. 变量引用：as: <var> 保存当前步骤输出；$<var>.<field> 引用其字段值（如 $result.id）。
+### 4. 断言视角：browse* 动作断言持久化后的可见结果，列表中的 ID 按展示顺序排列。
+### 5. 解散后圈子不可访问、邀请失效、全部成员关系和圈内分享失效，原瞬间和时光保留。
+id: CIRCLE-DISSOLVE
+module: circle
+
+tests:
+  - name: shouldDissolveCircleAndKeepOriginalContentWhenCreatorDissolvesIt
+    comment: 圈子创建者解散圈子时，解散圈子，成功
+    given:
+      user: A
+      circles:
+        - {id: C1, creator: A, name: "旅行圈", inviteCode: "INVITE-C1", members: [A, B]}
+        - {id: C2, creator: A, name: "日常圈", members: [A, B]}
+      moments: [{id: M1, author: B, content: "共同的照片"}]
+      shares:
+        - {id: S1, objectType: moment, objectId: M1, sharer: B, source: C1}
+        - {id: S2, objectType: moment, objectId: M1, sharer: B, source: C2}
+    steps:
+      - {actor: A, action: dissolveCircle, circleId: C1, as: result}
+      - {actor: A, action: browseCircles, as: ownerList}
+      - {actor: B, action: browseCircles, as: memberList}
+      - {actor: A, action: browseCircleDetail, circleId: C1, as: detail}
+      - {actor: B, action: browseCircleDetail, circleId: C1, as: memberDetail}
+      - {actor: A, action: browseCircleShares, circleId: C1, as: feed}
+      - {actor: B, action: browseYours, as: yours}
+      - {actor: A, action: browseCircleShares, circleId: C2, as: otherFeed}
+      - {actor: B, action: previewCircleJoin, inviteCode: "INVITE-C1", as: preview}
+    then:
+      result: {success: true}
+      ownerList: {success: true, itemIds: [C2]}
+      memberList: {success: true, itemIds: [C2]}
+      detail: {success: false, error: CIRCLE_NOT_FOUND, contentReturned: false}
+      memberDetail: {success: false, error: CIRCLE_NOT_FOUND, contentReturned: false}
+      feed: {success: false, error: CIRCLE_NOT_FOUND, contentReturned: false}
+      yours: {success: true, itemIds: [M1]}
+      otherFeed: {success: true, shareIds: [S2], momentIds: [M1]}
+      preview: {success: false, error: CIRCLE_NOT_FOUND}
+
+  - name: shouldRejectDissolvingWhenUserIsNotCreator
+    comment: 普通成员解散圈子时，解散圈子，失败
+    given:
+      user: B
+      circles: [{id: C1, creator: A, name: "旅行圈", members: [A, B]}]
+    steps:
+      - {actor: B, action: dissolveCircle, circleId: C1, as: result}
+      - {actor: A, action: browseCircleDetail, circleId: C1, as: detail}
+    then:
+      result: {success: false, error: FORBIDDEN}
+      detail: {success: true, name: "旅行圈", memberCount: 2}
+
+  - name: shouldRejectDissolvingWhenUserIsUnauthenticated
+    comment: 用户未登录时，解散自己的圈子，失败
+    given:
+      user: A
+      authenticated: false
+      circles: [{id: C1, creator: A, name: "旅行圈", members: [A]}]
+    steps:
+      - {actor: A, action: dissolveCircle, circleId: C1, as: result}
+    then:
+      result: {success: false, error: UNAUTHORIZED}

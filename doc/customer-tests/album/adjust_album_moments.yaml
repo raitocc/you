@@ -1,0 +1,185 @@
+# A05 调整时光内容
+## 约定
+### 1. 数据隔离：每条用例独立初始化与清理数据，用例间互不影响。
+### 2. 实体标识前缀：
+#### - A, B, C, D：已注册测试用户（未显式声明 authenticated: false 时，默认已登录）。
+#### - M1~M3：瞬间标识（author 为作者，未声明 status 时默认有效）。
+#### - AL1, AL2：时光标识（owner 为所有者，未声明 status 时默认有效）。
+### 3. 变量引用：as: <var> 保存当前步骤输出；$<var>.<field> 引用其字段值（如 $result.id）。
+### 4. 断言视角：browse* 动作断言持久化后的可见结果，列表中的 ID 按展示顺序排列。
+### 5. 移出瞬间只解除时光引用，原瞬间仍保留并可在之后重新加入；同一瞬间仍可属于其他时光。
+id: ALBUM-ADJUST-MOMENTS
+module: album
+
+tests:
+  - name: shouldAddSelectedMomentsWhenOwnerAddsThemToAlbum
+    comment: 时光所有者选择本人有效瞬间加入时光时，调整时光内容，成功
+    given:
+      user: A
+      moments:
+        - {id: M1, author: A, content: "第一天", memoryTime: "2026-11-18T10:00:00Z"}
+        - {id: M2, author: A, content: "第二天", memoryTime: "2026-11-19T10:00:00Z"}
+        - {id: M3, author: A, content: "第三天", memoryTime: "2026-11-20T10:00:00Z"}
+      albums: [{id: AL1, owner: A, name: "旅行记录", momentIds: [M1]}]
+    steps:
+      - {actor: A, action: addAlbumMoments, albumId: AL1, momentIds: [M2, M3], as: result}
+      - {actor: A, action: browseAlbumMoments, albumId: AL1, as: timeline}
+    then:
+      result: {success: true, momentCount: 3}
+      timeline: {itemIds: [M1, M2, M3]}
+
+  - name: shouldKeepSingleReferenceWhenAddingExistingAndRepeatedMoments
+    comment: 加入已存在于时光和重复提交的瞬间时，调整时光内容，成功
+    given:
+      user: A
+      moments:
+        - {id: M1, author: A, content: "第一天", memoryTime: "2026-11-18T10:00:00Z"}
+        - {id: M2, author: A, content: "第二天", memoryTime: "2026-11-19T10:00:00Z"}
+      albums: [{id: AL1, owner: A, name: "旅行记录", momentIds: [M1]}]
+    steps:
+      - {actor: A, action: addAlbumMoments, albumId: AL1, momentIds: [M2, M2, M1], as: result}
+      - {actor: A, action: browseAlbumMoments, albumId: AL1, as: timeline}
+    then:
+      result: {success: true, momentCount: 2}
+      timeline: {itemIds: [M1, M2]}
+
+  - name: shouldAllowSameMomentInMultipleAlbumsWhenAdding
+    comment: 瞬间已属于另一个时光时，加入当前时光，成功
+    given:
+      user: A
+      moments: [{id: M1, author: A, content: "共同的照片", memoryTime: "2026-11-18T10:00:00Z"}]
+      albums:
+        - {id: AL1, owner: A, name: "旅行记录", momentIds: []}
+        - {id: AL2, owner: A, name: "年度记录", momentIds: [M1]}
+    steps:
+      - {actor: A, action: addAlbumMoments, albumId: AL1, momentIds: [M1], as: result}
+      - {actor: A, action: browseAlbumDetail, albumId: AL2, as: other}
+      - {actor: A, action: browseAlbumMoments, albumId: AL1, as: timeline}
+    then:
+      result: {success: true, momentCount: 1}
+      other: {momentCount: 1}
+      timeline: {itemIds: [M1]}
+
+  - name: shouldRejectWholeAdditionWhenAnyMomentIsNotOwned
+    comment: 批量加入的瞬间中包含非本人发布的瞬间时，调整时光内容，失败
+    given:
+      user: A
+      moments:
+        - {id: M1, author: A, content: "本人的记录", memoryTime: "2026-11-18T10:00:00Z"}
+        - {id: M2, author: B, content: "他人的记录", memoryTime: "2026-11-19T10:00:00Z"}
+      albums: [{id: AL1, owner: A, name: "旅行记录", momentIds: [M1]}]
+    steps:
+      - {actor: A, action: addAlbumMoments, albumId: AL1, momentIds: [M1, M2], as: result}
+      - {actor: A, action: browseAlbumDetail, albumId: AL1, as: detail}
+      - {actor: A, action: browseAlbumMoments, albumId: AL1, as: timeline}
+    then:
+      result: {success: false, error: INVALID_ARGUMENT}
+      detail: {momentCount: 1}
+      timeline: {itemIds: [M1]}
+
+  - name: shouldRejectWholeAdditionWhenAnyMomentIsDeleted
+    comment: 批量加入的瞬间中包含已删除的瞬间时，调整时光内容，失败
+    given:
+      user: A
+      moments:
+        - {id: M1, author: A, content: "仍然有效", memoryTime: "2026-11-18T10:00:00Z"}
+        - {id: M2, author: A, content: "已删除的记录", status: deleted, memoryTime: "2026-11-19T10:00:00Z"}
+      albums: [{id: AL1, owner: A, name: "旅行记录", momentIds: []}]
+    steps:
+      - {actor: A, action: addAlbumMoments, albumId: AL1, momentIds: [M1, M2], as: result}
+      - {actor: A, action: browseAlbumDetail, albumId: AL1, as: detail}
+      - {actor: A, action: browseAlbumMoments, albumId: AL1, as: timeline}
+    then:
+      result: {success: false, error: INVALID_ARGUMENT}
+      detail: {momentCount: 0}
+      timeline: {items: []}
+
+  - name: shouldRemoveOnlySelectedMomentsWhenOwnerAdjustsContent
+    comment: 时光所有者移出部分瞬间时，调整时光内容，成功
+    given:
+      user: A
+      moments:
+        - {id: M1, author: A, content: "第一天", memoryTime: "2026-11-18T10:00:00Z"}
+        - {id: M2, author: A, content: "第二天", memoryTime: "2026-11-19T10:00:00Z"}
+        - {id: M3, author: A, content: "第三天", memoryTime: "2026-11-20T10:00:00Z"}
+      albums: [{id: AL1, owner: A, name: "旅行记录", momentIds: [M1, M2, M3]}]
+    steps:
+      - {actor: A, action: removeAlbumMoments, albumId: AL1, momentIds: [M2], as: result}
+      - {actor: A, action: browseAlbumMoments, albumId: AL1, as: timeline}
+      - {actor: A, action: browseYours, as: yours}
+    then:
+      result: {success: true, momentCount: 2}
+      timeline: {itemIds: [M1, M3]}
+      yours: {itemIds: [M3, M2, M1]}
+
+  - name: shouldKeepAlbumUnchangedWhenRemovingMomentNotInAlbum
+    comment: 移出未加入当前时光的瞬间时，调整时光内容，成功
+    given:
+      user: A
+      moments:
+        - {id: M1, author: A, content: "第一天", memoryTime: "2026-11-18T10:00:00Z"}
+        - {id: M2, author: A, content: "第二天", memoryTime: "2026-11-19T10:00:00Z"}
+      albums: [{id: AL1, owner: A, name: "旅行记录", momentIds: [M1]}]
+    steps:
+      - {actor: A, action: removeAlbumMoments, albumId: AL1, momentIds: [M2], as: result}
+      - {actor: A, action: browseAlbumMoments, albumId: AL1, as: timeline}
+    then:
+      result: {success: true, momentCount: 1}
+      timeline: {itemIds: [M1]}
+
+  - name: shouldRestoreMomentWhenRemovedMomentIsAddedAgain
+    comment: 瞬间移出时光后再次加入时，调整时光内容，成功
+    given:
+      user: A
+      moments: [{id: M1, author: A, content: "第一天", memoryTime: "2026-11-18T10:00:00Z"}]
+      albums: [{id: AL1, owner: A, name: "旅行记录", momentIds: [M1]}]
+    steps:
+      - {actor: A, action: removeAlbumMoments, albumId: AL1, momentIds: [M1], as: removed}
+      - {actor: A, action: addAlbumMoments, albumId: AL1, momentIds: [M1], as: restored}
+      - {actor: A, action: browseAlbumMoments, albumId: AL1, as: timeline}
+    then:
+      removed: {success: true, momentCount: 0}
+      restored: {success: true, momentCount: 1}
+      timeline: {itemIds: [M1]}
+
+  - name: shouldRejectAdjustmentWhenReaderIsNotOwner
+    comment: 非所有者调整他人时光内容时，添加或移出瞬间，失败
+    given:
+      user: B
+      moments:
+        - {id: M1, author: A, content: "他人的记录", memoryTime: "2026-11-18T10:00:00Z"}
+        - {id: M2, author: B, content: "自己的记录", memoryTime: "2026-11-19T10:00:00Z"}
+      albums: [{id: AL1, owner: A, name: "旅行记录", momentIds: [M1]}]
+    steps:
+      - {actor: B, action: addAlbumMoments, albumId: AL1, momentIds: [M2], as: addition}
+      - {actor: B, action: removeAlbumMoments, albumId: AL1, momentIds: [M1], as: removal}
+      - {actor: A, action: browseAlbumMoments, albumId: AL1, as: timeline}
+    then:
+      addition: {success: false, error: FORBIDDEN}
+      removal: {success: false, error: FORBIDDEN}
+      timeline: {itemIds: [M1]}
+
+  - name: shouldRejectAdjustmentWhenAlbumIsDeleted
+    comment: 时光已被删除时，所有者调整时光内容，失败
+    given:
+      user: A
+      moments: [{id: M1, author: A, content: "第一天", memoryTime: "2026-11-18T10:00:00Z"}]
+      albums: [{id: AL1, owner: A, name: "已删除时光", status: deleted, momentIds: []}]
+    steps:
+      - {actor: A, action: addAlbumMoments, albumId: AL1, momentIds: [M1], as: addition}
+      - {actor: A, action: removeAlbumMoments, albumId: AL1, momentIds: [M1], as: removal}
+    then:
+      addition: {success: false, error: ALBUM_NOT_FOUND}
+      removal: {success: false, error: ALBUM_NOT_FOUND}
+
+  - name: shouldRejectAdjustmentWhenUserIsUnauthenticated
+    comment: 用户未登录时，调整自己的时光内容，失败
+    given:
+      user: A
+      authenticated: false
+      moments: [{id: M1, author: A, content: "第一天"}]
+      albums: [{id: AL1, owner: A, name: "旅行记录", momentIds: []}]
+    steps:
+      - {actor: A, action: addAlbumMoments, albumId: AL1, momentIds: [M1], as: result}
+    then:
+      result: {success: false, error: UNAUTHORIZED}

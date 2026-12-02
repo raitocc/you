@@ -1,0 +1,153 @@
+# G05 查看同行详情
+## 约定
+### 1. 数据隔离：每条测试用例独立初始化与清理数据，用例间互不影响。
+### 2. 实体标识前缀：
+#### - A, B, C, D：已注册测试用户（未显式声明 authenticated: false 时，默认已登录）。
+#### - G1, G2：同行标识（creator 为创建者，members 为有效成员，momentIds 为关联瞬间，未声明 status 时默认进行中）。
+#### - M1~M4：瞬间标识（author 为作者，未声明 status 时默认有效）。
+### 3. 变量引用：as: <var> 保存当前步骤输出；$<var>.<field> 引用其字段值（如 $result.id）。
+### 4. 断言视角：browse* 动作断言持久化后的可见结果，列表中的 ID 按展示顺序排列。
+### 5. 同行瞬间按记忆时间、瞬间 ID 正序排列；同一记忆时间下 M 标识的数字后缀表示瞬间 ID 的相对大小。
+### 6. 成员列表按加入时间、用户 ID 正序排列，members 数组顺序即成员加入时间顺序。
+id: GATHERING-BROWSE-DETAIL
+module: gathering
+
+tests:
+  - name: shouldShowGatheringInfoMembersAndOrderedMomentsWhenMemberOpensIt
+    comment: 同行成员打开包含多个瞬间的同行时，查看同行信息、成员和瞬间，成功
+    given:
+      user: B
+      gatherings:
+        - {id: G1, creator: A, name: "旅行记录", description: "三天的行程", inviteCode: "INVITE-G1", members: [A, B], momentIds: [M1, M2, M3]}
+      moments:
+        - {id: M1, author: B, content: "第三天", memoryTime: "2026-11-20T10:00:00Z"}
+        - {id: M2, author: A, content: "第一天", memoryTime: "2026-11-18T10:00:00Z"}
+        - {id: M3, author: B, content: "第二天", memoryTime: "2026-11-19T10:00:00Z"}
+    steps:
+      - {actor: B, action: browseGatheringDetail, gatheringId: G1, as: detail}
+      - {actor: B, action: browseGatheringMembers, gatheringId: G1, as: members}
+      - {actor: B, action: browseGatheringMoments, gatheringId: G1, as: moments}
+    then:
+      detail:
+        success: true
+        id: G1
+        name: "旅行记录"
+        description: "三天的行程"
+        status: ONGOING
+        creator: A
+        memberCount: 2
+        momentCount: 3
+        inviteCode: "INVITE-G1"
+      members: {success: true, userIds: [A, B], hasMore: false, nextCursor: null}
+      moments: {success: true, itemIds: [M2, M3, M1], hasMore: false, nextCursor: null}
+
+  - name: shouldReturnEmptyMomentsWhenGatheringHasNoMoment
+    comment: 同行尚未关联任何瞬间时，成员查看同行详情，成功
+    given:
+      user: B
+      gatherings: [{id: G1, creator: A, name: "空同行", members: [A, B], momentIds: []}]
+    steps:
+      - {actor: B, action: browseGatheringDetail, gatheringId: G1, as: detail}
+      - {actor: B, action: browseGatheringMoments, gatheringId: G1, as: moments}
+    then:
+      detail: {success: true, name: "空同行", memberCount: 2, momentCount: 0}
+      moments: {success: true, items: [], hasMore: false, nextCursor: null}
+
+  - name: shouldKeepGatheringReadableWhenStatusIsEnded
+    comment: 同行已结束时，成员查看同行详情和瞬间，成功
+    given:
+      user: B
+      gatherings:
+        - {id: G1, creator: A, name: "旧旅行", status: ended, members: [A, B], momentIds: [M1]}
+      moments: [{id: M1, author: A, content: "最后一天", memoryTime: "2026-11-20T10:00:00Z"}]
+    steps:
+      - {actor: B, action: browseGatheringDetail, gatheringId: G1, as: detail}
+      - {actor: B, action: browseGatheringMoments, gatheringId: G1, as: moments}
+    then:
+      detail: {success: true, name: "旧旅行", status: ENDED, memberCount: 2, momentCount: 1}
+      moments: {success: true, itemIds: [M1]}
+
+  - name: shouldDenyGatheringAccessWhenReaderIsNotMember
+    comment: 非成员按同行标识打开他人同行时，查看同行详情，失败
+    given:
+      user: C
+      gatherings:
+        - {id: G1, creator: A, name: "旅行记录", members: [A, B], momentIds: [M1]}
+      moments: [{id: M1, author: A, content: "第一天", memoryTime: "2026-11-18T10:00:00Z"}]
+    steps:
+      - {actor: C, action: browseGatheringDetail, gatheringId: G1, as: detail}
+      - {actor: C, action: browseGatheringMembers, gatheringId: G1, as: members}
+      - {actor: C, action: browseGatheringMoments, gatheringId: G1, as: moments}
+    then:
+      detail: {success: false, error: FORBIDDEN, contentReturned: false}
+      members: {success: false, error: FORBIDDEN, contentReturned: false}
+      moments: {success: false, error: FORBIDDEN, contentReturned: false}
+
+  - name: shouldDenyGatheringAccessWhenGatheringIsDissolved
+    comment: 同行已被创建者解散时，成员查看该同行详情，失败
+    given:
+      user: B
+      gatherings: [{id: G1, creator: A, name: "已解散同行", status: dissolved, members: [A, B]}]
+    steps:
+      - {actor: B, action: browseGatheringDetail, gatheringId: G1, as: detail}
+      - {actor: B, action: browseGatheringMoments, gatheringId: G1, as: moments}
+    then:
+      detail: {success: false, error: GATHERING_NOT_FOUND, contentReturned: false}
+      moments: {success: false, error: GATHERING_NOT_FOUND, contentReturned: false}
+
+  - name: shouldExcludeDeletedMomentAndKeepCountConsistentWhenMemberOpensGathering
+    comment: 同行中包含已删除瞬间时，成员查看同行详情，成功
+    given:
+      user: B
+      gatherings:
+        - {id: G1, creator: A, name: "旅行记录", members: [A, B], momentIds: [M1, M2]}
+      moments:
+        - {id: M1, author: A, content: "仍然有效", memoryTime: "2026-11-18T10:00:00Z"}
+        - {id: M2, author: B, content: "已删除的记录", status: deleted, memoryTime: "2026-11-19T10:00:00Z"}
+    steps:
+      - {actor: B, action: browseGatheringDetail, gatheringId: G1, as: detail}
+      - {actor: B, action: browseGatheringMoments, gatheringId: G1, as: moments}
+      - {actor: B, action: browseGatherings, as: list}
+    then:
+      detail: {success: true, momentCount: 1}
+      moments: {success: true, itemIds: [M1]}
+      list: {success: true, items: [{id: G1, momentCount: 1}]}
+
+  - name: shouldContinueMomentsWithoutDuplicatesWhenMemoryTimesAreEqual
+    comment: 多个瞬间记忆时间相同时，按游标继续浏览同行瞬间，成功
+    given:
+      user: A
+      gatherings: [{id: G1, creator: A, name: "旅行记录", members: [A], momentIds: [M1, M2, M3]}]
+      moments:
+        - {id: M1, author: A, content: "较小 ID", memoryTime: "2026-11-20T10:00:00Z", createdAt: "2026-11-21T10:00:00Z"}
+        - {id: M2, author: A, content: "中间 ID", memoryTime: "2026-11-20T10:00:00Z", createdAt: "2026-11-21T10:00:00Z"}
+        - {id: M3, author: A, content: "较大 ID", memoryTime: "2026-11-20T10:00:00Z", createdAt: "2026-11-21T10:00:00Z"}
+    steps:
+      - {actor: A, action: browseGatheringMoments, gatheringId: G1, limit: 2, as: first}
+      - {actor: A, action: browseGatheringMoments, gatheringId: G1, limit: 2, cursor: $first.nextCursor, as: second}
+    then:
+      first: {success: true, itemIds: [M1, M2], hasMore: true}
+      second: {success: true, itemIds: [M3], hasMore: false, nextCursor: null}
+
+  - name: shouldShowMomentDetailWhenMemberOpensMomentFromGathering
+    comment: 同行成员从同行瞬间列表打开仍关联的瞬间时，查看瞬间详情，成功
+    given:
+      user: B
+      gatherings:
+        - {id: G1, creator: A, name: "旅行记录", members: [A, B], momentIds: [M1]}
+      moments: [{id: M1, author: A, content: "一起看展", memoryTime: "2026-11-18T10:00:00Z"}]
+    steps:
+      - {actor: B, action: browseGatheringMomentDetail, gatheringId: G1, momentId: M1, as: detail}
+    then:
+      detail: {success: true, id: M1, author: A, content: "一起看展"}
+
+  - name: shouldRejectBrowsingGatheringDetailWhenUserIsUnauthenticated
+    comment: 用户未登录时，查看同行详情，失败
+    given:
+      user: B
+      authenticated: false
+      gatherings: [{id: G1, creator: A, name: "旅行记录", members: [A, B]}]
+    steps:
+      - {actor: B, action: browseGatheringDetail, gatheringId: G1, as: result}
+    then:
+      result: {success: false, error: UNAUTHORIZED, contentReturned: false}

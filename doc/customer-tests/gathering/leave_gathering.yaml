@@ -1,0 +1,126 @@
+# G09 退出同行
+## 约定
+### 1. 数据隔离：每条测试用例独立初始化与清理数据，用例间互不影响。
+### 2. 实体标识前缀：
+#### - A, B, C, D：已注册测试用户（未显式声明 authenticated: false 时，默认已登录）。
+#### - G1, G2：同行标识（creator 为创建者，members 为有效成员，未声明 status 时默认进行中）。
+#### - M1~M4：瞬间标识（author 为作者，未声明 status 时默认有效）。
+### 3. 变量引用：as: <var> 保存当前步骤输出；$<var>.<field> 引用其字段值（如 $result.id）。
+### 4. 断言视角：browse* 动作断言持久化后的可见结果，列表中的 ID 按展示顺序排列。
+### 5. 退出后成员关系失效，本人瞬间自动取消该同行关联，原瞬间和其他分享保留；创建者不能退出。
+id: GATHERING-LEAVE
+module: gathering
+
+tests:
+  - name: shouldLeaveGatheringWhenMemberChoosesToExit
+    comment: 普通成员选择退出同行时，退出同行，成功
+    given:
+      user: B
+      gatherings: [{id: G1, creator: A, name: "旅行记录", members: [A, B]}]
+    steps:
+      - {actor: B, action: leaveGathering, gatheringId: G1, as: result}
+      - {actor: B, action: browseGatherings, as: list}
+      - {actor: B, action: browseGatheringDetail, gatheringId: G1, as: detail}
+      - {actor: B, action: browseGatheringMembers, gatheringId: G1, as: members}
+      - {actor: A, action: browseGatheringDetail, gatheringId: G1, as: ownerDetail}
+      - {actor: A, action: browseGatheringMembers, gatheringId: G1, as: ownerMembers}
+    then:
+      result: {success: true}
+      list: {success: true, items: []}
+      detail: {success: false, error: FORBIDDEN, contentReturned: false}
+      members: {success: false, error: FORBIDDEN, contentReturned: false}
+      ownerDetail: {success: true, memberCount: 1}
+      ownerMembers: {success: true, userIds: [A]}
+
+  - name: shouldUnlinkOnlyOwnMomentsWhenMemberLeaves
+    comment: 同行成员退出时，本人瞬间自动取消该同行关联，成功
+    given:
+      user: B
+      gatherings: [{id: G1, creator: A, name: "旅行记录", members: [A, B], momentIds: [M1, M2, M3]}]
+      moments:
+        - {id: M1, author: A, content: "第一天", memoryTime: "2026-11-18T10:00:00Z"}
+        - {id: M2, author: B, content: "第二天", memoryTime: "2026-11-19T10:00:00Z"}
+        - {id: M3, author: A, content: "第三天", memoryTime: "2026-11-20T10:00:00Z"}
+    steps:
+      - {actor: B, action: leaveGathering, gatheringId: G1, as: result}
+      - {actor: A, action: browseGatheringDetail, gatheringId: G1, as: detail}
+      - {actor: A, action: browseGatheringMoments, gatheringId: G1, as: moments}
+      - {actor: B, action: browseYours, as: yours}
+    then:
+      result: {success: true}
+      detail: {success: true, memberCount: 1, momentCount: 2}
+      moments: {success: true, itemIds: [M1, M3]}
+      yours: {success: true, itemIds: [M2]}
+
+  - name: shouldRejectLeavingWhenUserIsCreator
+    comment: 同行创建者选择退出同行时，退出同行，失败
+    given:
+      user: A
+      gatherings: [{id: G1, creator: A, name: "旅行记录", members: [A, B]}]
+    steps:
+      - {actor: A, action: leaveGathering, gatheringId: G1, as: result}
+      - {actor: A, action: browseGatheringDetail, gatheringId: G1, as: detail}
+      - {actor: A, action: browseGatheringMembers, gatheringId: G1, as: members}
+    then:
+      result: {success: false, error: GATHERING_CREATOR_CANNOT_LEAVE}
+      detail: {success: true, memberCount: 2}
+      members: {success: true, userIds: [A, B]}
+
+  - name: shouldAllowMemberToLeaveWhenGatheringHasEnded
+    comment: 同行已结束时，普通成员退出该同行，成功
+    given:
+      user: B
+      gatherings: [{id: G1, creator: A, name: "旧旅行", status: ended, members: [A, B]}]
+    steps:
+      - {actor: B, action: leaveGathering, gatheringId: G1, as: result}
+      - {actor: B, action: browseGatherings, as: list}
+      - {actor: A, action: browseGatheringDetail, gatheringId: G1, as: detail}
+    then:
+      result: {success: true}
+      list: {success: true, items: []}
+      detail: {success: true, memberCount: 1}
+
+  - name: shouldKeepStateWhenMemberRetriesLeaving
+    comment: 同行成员已退出后再次选择退出时，退出同行，成功
+    given:
+      user: B
+      gatherings: [{id: G1, creator: A, name: "旅行记录", members: [A, B]}]
+    steps:
+      - {actor: B, action: leaveGathering, gatheringId: G1, as: first}
+      - {actor: B, action: leaveGathering, gatheringId: G1, as: retry}
+      - {actor: A, action: browseGatheringMembers, gatheringId: G1, as: members}
+    then:
+      first: {success: true}
+      retry: {success: true}
+      members: {success: true, userIds: [A]}
+
+  - name: shouldRejectLeavingWhenUserIsNotMember
+    comment: 非成员选择退出同行时，退出同行，失败
+    given:
+      user: C
+      gatherings: [{id: G1, creator: A, name: "旅行记录", members: [A, B]}]
+    steps:
+      - {actor: C, action: leaveGathering, gatheringId: G1, as: result}
+    then:
+      result: {success: false, error: FORBIDDEN}
+
+  - name: shouldRejectLeavingWhenGatheringIsDissolved
+    comment: 同行已被解散时，成员选择退出该同行，失败
+    given:
+      user: B
+      gatherings: [{id: G1, creator: A, name: "已解散同行", status: dissolved, members: [A, B]}]
+    steps:
+      - {actor: B, action: leaveGathering, gatheringId: G1, as: result}
+    then:
+      result: {success: false, error: GATHERING_NOT_FOUND}
+
+  - name: shouldRejectLeavingWhenUserIsUnauthenticated
+    comment: 用户未登录时，退出自己的同行，失败
+    given:
+      user: B
+      authenticated: false
+      gatherings: [{id: G1, creator: A, name: "旅行记录", members: [A, B]}]
+    steps:
+      - {actor: B, action: leaveGathering, gatheringId: G1, as: result}
+    then:
+      result: {success: false, error: UNAUTHORIZED}

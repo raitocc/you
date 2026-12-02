@@ -1,0 +1,141 @@
+# C04 浏览圈子
+## 约定
+### 1. 数据隔离：每条测试用例独立初始化与清理数据，用例间互不影响。
+### 2. 实体标识前缀：
+#### - A, B, C, D：已注册测试用户（未显式声明 authenticated: false 时，默认已登录）。
+#### - C1~C5：圈子标识（creator 为创建者，members 为有效成员，leftMembers 为主动退出成员，未声明 status 时默认正常）。
+#### - M1~M4：瞬间标识（author 为作者，未声明 status 时默认有效）。
+#### - AL1, AL2：时光标识（owner 为所有者，未声明 status 时默认有效）。
+#### - S1~S6：圈子分享标识（objectType 为 moment/album，objectId 为原内容，sharer 为分享者，source 为目标圈子，status: revoked 表示已撤回）。
+### 3. 变量引用：as: <var> 保存当前步骤输出；$<var>.<field> 引用其字段值（如 $result.id）。
+### 4. 断言视角：browse* 动作断言持久化后的可见结果，列表中的 ID 按展示顺序排列。
+### 5. 未声明 joinedAt 时，成员加入时间取圈子创建时间；圈子列表按加入时间、圈子 ID 倒序。
+### 6. 圈内分享只展示分享者仍为成员且原内容仍有效的记录，按分享时间、分享 ID 倒序。
+id: CIRCLE-BROWSE
+module: circle
+
+tests:
+  - name: shouldListOnlyJoinedCirclesWhenUserOpensCircleList
+    comment: 用户创建或加入多个圈子时，浏览本人圈子列表，成功
+    given:
+      user: A
+      circles:
+        - {id: C1, creator: A, name: "旧圈子", members: [A], createdAt: "2026-11-20T10:00:00Z"}
+        - {id: C2, creator: B, name: "新圈子", members: [A, B], createdAt: "2026-11-21T10:00:00Z"}
+        - {id: C3, creator: B, name: "他人圈子", members: [B], createdAt: "2026-11-22T10:00:00Z"}
+        - {id: C4, creator: A, name: "已解散圈子", status: dissolved, members: [A], createdAt: "2026-11-23T10:00:00Z"}
+        - {id: C5, creator: B, name: "已退出圈子", members: [B], leftMembers: [A], createdAt: "2026-11-24T10:00:00Z"}
+    steps:
+      - {actor: A, action: browseCircles, as: list}
+    then:
+      list:
+        success: true
+        itemIds: [C2, C1]
+        items:
+          - {id: C2, name: "新圈子"}
+          - {id: C1, name: "旧圈子"}
+        hasMore: false
+        nextCursor: null
+
+  - name: shouldContinueByJoinOrderWhenJoinTimesAreEqual
+    comment: 加入时间相同的多个圈子跨页浏览时，按游标继续浏览本人圈子列表，成功
+    given:
+      user: A
+      circles:
+        - {id: C1, creator: A, name: "较小 ID", members: [A], createdAt: "2026-11-21T10:00:00Z"}
+        - {id: C2, creator: A, name: "中间 ID", members: [A], createdAt: "2026-11-21T10:00:00Z"}
+        - {id: C3, creator: A, name: "较大 ID", members: [A], createdAt: "2026-11-21T10:00:00Z"}
+    steps:
+      - {actor: A, action: browseCircles, limit: 2, as: first}
+      - {actor: A, action: browseCircles, limit: 2, cursor: $first.nextCursor, as: second}
+    then:
+      first: {success: true, itemIds: [C3, C2], hasMore: true}
+      second: {success: true, itemIds: [C1], hasMore: false, nextCursor: null}
+
+  - name: shouldReturnEmptyListWhenUserHasNoJoinedCircle
+    comment: 用户没有有效圈子时，浏览本人圈子列表，成功
+    given:
+      user: A
+      circles:
+        - {id: C1, creator: B, name: "他人圈子", members: [B]}
+        - {id: C2, creator: A, name: "已解散圈子", status: dissolved, members: [A]}
+        - {id: C3, creator: B, name: "已退出圈子", members: [B], leftMembers: [A]}
+    steps:
+      - {actor: A, action: browseCircles, as: list}
+    then:
+      list: {success: true, items: [], hasMore: false, nextCursor: null}
+
+  - name: shouldShowOnlyVisibleSharesWhenMemberBrowsesCircleFeed
+    comment: 圈子中存在成员分享、失效分享和已撤回分享时，浏览圈内分享，成功
+    given:
+      user: A
+      circles: [{id: C1, creator: B, name: "旅行圈", members: [A, B]}]
+      moments:
+        - {id: M1, author: B, content: "有效瞬间", memoryTime: "2026-11-18T10:00:00Z"}
+        - {id: M2, author: C, content: "非成员分享", memoryTime: "2026-11-19T10:00:00Z"}
+        - {id: M3, author: B, content: "已删除的瞬间", status: deleted, memoryTime: "2026-11-20T10:00:00Z"}
+        - {id: M4, author: B, content: "已撤回的分享", memoryTime: "2026-11-21T10:00:00Z"}
+      albums:
+        - {id: AL1, owner: B, name: "有效时光", momentIds: []}
+        - {id: AL2, owner: B, name: "已删除的时光", status: deleted, momentIds: []}
+      shares:
+        - {id: S1, objectType: moment, objectId: M1, sharer: B, source: C1, sharedAt: "2026-11-20T10:00:00Z"}
+        - {id: S2, objectType: album, objectId: AL1, sharer: B, source: C1, sharedAt: "2026-11-21T10:00:00Z"}
+        - {id: S3, objectType: moment, objectId: M2, sharer: C, source: C1, sharedAt: "2026-11-22T10:00:00Z"}
+        - {id: S4, objectType: moment, objectId: M4, sharer: B, source: C1, sharedAt: "2026-11-23T10:00:00Z", status: revoked}
+        - {id: S5, objectType: moment, objectId: M3, sharer: B, source: C1, sharedAt: "2026-11-24T10:00:00Z"}
+        - {id: S6, objectType: album, objectId: AL2, sharer: B, source: C1, sharedAt: "2026-11-25T10:00:00Z"}
+    steps:
+      - {actor: A, action: browseCircleShares, circleId: C1, as: feed}
+    then:
+      feed:
+        success: true
+        shareIds: [S2, S1]
+        objectIds: [AL1, M1]
+        momentIds: [M1]
+        albumIds: [AL1]
+        items:
+          - {id: S2, objectType: album, objectId: AL1, sharer: B, canWithdraw: false}
+          - {id: S1, objectType: moment, objectId: M1, sharer: B, canWithdraw: false}
+        hasMore: false
+        nextCursor: null
+
+  - name: shouldContinueShareFeedWhenShareTimesAreEqual
+    comment: 分享时间相同的多条分享跨页浏览时，按游标继续浏览圈内分享，成功
+    given:
+      user: A
+      circles: [{id: C1, creator: B, name: "旅行圈", members: [A, B]}]
+      moments:
+        - {id: M1, author: B, content: "瞬间一", memoryTime: "2026-11-18T10:00:00Z"}
+        - {id: M2, author: B, content: "瞬间二", memoryTime: "2026-11-19T10:00:00Z"}
+        - {id: M3, author: B, content: "瞬间三", memoryTime: "2026-11-20T10:00:00Z"}
+      shares:
+        - {id: S1, objectType: moment, objectId: M1, sharer: B, source: C1, sharedAt: "2026-11-21T10:00:00Z"}
+        - {id: S2, objectType: moment, objectId: M2, sharer: B, source: C1, sharedAt: "2026-11-21T10:00:00Z"}
+        - {id: S3, objectType: moment, objectId: M3, sharer: B, source: C1, sharedAt: "2026-11-21T10:00:00Z"}
+    steps:
+      - {actor: A, action: browseCircleShares, circleId: C1, limit: 2, as: first}
+      - {actor: A, action: browseCircleShares, circleId: C1, limit: 2, cursor: $first.nextCursor, as: second}
+    then:
+      first: {success: true, shareIds: [S3, S2], hasMore: true}
+      second: {success: true, shareIds: [S1], hasMore: false, nextCursor: null}
+
+  - name: shouldRejectBrowsingCircleSharesWhenUserIsNotMember
+    comment: 非成员查看圈内分享时，浏览圈内分享，失败
+    given:
+      user: C
+      circles: [{id: C1, creator: B, name: "旅行圈", members: [B]}]
+    steps:
+      - {actor: C, action: browseCircles, as: list}
+      - {actor: C, action: browseCircleShares, circleId: C1, as: feed}
+    then:
+      list: {success: true, items: []}
+      feed: {success: false, error: CIRCLE_NOT_FOUND}
+
+  - name: shouldRejectBrowsingCirclesWhenUserIsUnauthenticated
+    comment: 用户未登录时，浏览本人圈子列表，失败
+    given: {user: A, authenticated: false}
+    steps:
+      - {actor: A, action: browseCircles, as: result}
+    then:
+      result: {success: false, error: UNAUTHORIZED}

@@ -1,0 +1,96 @@
+# G04 浏览同行
+## 约定
+### 1. 数据隔离：每条测试用例独立初始化与清理数据，用例间互不影响。
+### 2. 实体标识前缀：
+#### - A, B, C, D：已注册测试用户（未显式声明 authenticated: false 时，默认已登录）。
+#### - G1~G5：同行标识（creator 为创建者，members 为有效成员，leftMembers 为已退出成员，未声明 status 时默认进行中）。
+#### - M1~M4：瞬间标识（author 为作者，未声明 status 时默认有效）。
+### 3. 变量引用：as: <var> 保存当前步骤输出；$<var>.<field> 引用其字段值（如 $result.id）。
+### 4. 断言视角：browse* 动作断言持久化后的可见结果，列表中的 ID 按展示顺序排列。
+### 5. 列表仅包含本人仍为有效成员的同行，已结束的同行保留，已退出或已解散的同行不展示；列表按加入时间、同行 ID 倒序，测试数据中成员加入时间取同行创建时间。
+### 6. 摘要中的成员数和瞬间数只统计当前有效数据。
+id: GATHERING-BROWSE
+module: gathering
+
+tests:
+  - name: shouldListOnlyJoinedGatheringsWhenUserOpensGatheringList
+    comment: 用户创建或加入多个同行时，浏览本人同行列表，成功
+    given:
+      user: A
+      gatherings:
+        - {id: G1, creator: A, name: "进行中同行", members: [A], createdAt: "2026-11-20T10:00:00Z"}
+        - {id: G2, creator: B, name: "已结束同行", status: ended, members: [A, B], createdAt: "2026-11-21T10:00:00Z"}
+        - {id: G3, creator: B, name: "他人同行", members: [B], createdAt: "2026-11-22T10:00:00Z"}
+        - {id: G4, creator: A, name: "已解散同行", status: dissolved, members: [A], createdAt: "2026-11-23T10:00:00Z"}
+        - {id: G5, creator: B, name: "已退出同行", members: [B], leftMembers: [A], createdAt: "2026-11-24T10:00:00Z"}
+    steps:
+      - {actor: A, action: browseGatherings, as: list}
+    then:
+      list:
+        success: true
+        itemIds: [G2, G1]
+        items:
+          - {id: G2, name: "已结束同行", status: ENDED, memberCount: 2}
+          - {id: G1, name: "进行中同行", status: ONGOING, memberCount: 1}
+        hasMore: false
+        nextCursor: null
+
+  - name: shouldShowCountsAndDescriptionPreviewWhenGatheringCardIsLoaded
+    comment: 同行包含多名成员和有效瞬间时，浏览本人同行列表并查看卡片摘要，成功
+    given:
+      user: A
+      gatherings:
+        - {id: G1, creator: A, name: "旅行记录", description: "三天的旅行", members: [A, B], momentIds: [M1, M2, M3]}
+      moments:
+        - {id: M1, author: A, content: "第一天", memoryTime: "2026-11-18T10:00:00Z"}
+        - {id: M2, author: B, content: "第二天", memoryTime: "2026-11-19T10:00:00Z"}
+        - {id: M3, author: A, content: "已删除的记录", status: deleted, memoryTime: "2026-11-20T10:00:00Z"}
+    steps:
+      - {actor: A, action: browseGatherings, as: list}
+    then:
+      list:
+        success: true
+        items:
+          - id: G1
+            name: "旅行记录"
+            descriptionPreview: "三天的旅行"
+            status: ONGOING
+            creator: A
+            memberCount: 2
+            momentCount: 2
+
+  - name: shouldContinueByCreationOrderWhenCreationTimesAreEqual
+    comment: 创建时间相同的多个同行跨页浏览时，按游标继续浏览本人同行列表，成功
+    given:
+      user: A
+      gatherings:
+        - {id: G1, creator: A, name: "较小 ID", members: [A], createdAt: "2026-11-21T10:00:00Z"}
+        - {id: G2, creator: A, name: "中间 ID", members: [A], createdAt: "2026-11-21T10:00:00Z"}
+        - {id: G3, creator: A, name: "较大 ID", members: [A], createdAt: "2026-11-21T10:00:00Z"}
+    steps:
+      - {actor: A, action: browseGatherings, limit: 2, as: first}
+      - {actor: A, action: browseGatherings, limit: 2, cursor: $first.nextCursor, as: second}
+    then:
+      first: {success: true, itemIds: [G3, G2], hasMore: true}
+      second: {success: true, itemIds: [G1], hasMore: false, nextCursor: null}
+
+  - name: shouldReturnEmptyListWhenUserHasNoJoinedGathering
+    comment: 用户没有有效同行时，浏览本人同行列表，成功
+    given:
+      user: A
+      gatherings:
+        - {id: G1, creator: B, name: "他人同行", members: [B]}
+        - {id: G2, creator: A, name: "已解散同行", status: dissolved, members: [A]}
+        - {id: G3, creator: B, name: "已退出同行", members: [B], leftMembers: [A]}
+    steps:
+      - {actor: A, action: browseGatherings, as: list}
+    then:
+      list: {success: true, items: [], hasMore: false, nextCursor: null}
+
+  - name: shouldRejectBrowsingGatheringsWhenUserIsUnauthenticated
+    comment: 用户未登录时，浏览本人同行列表，失败
+    given: {user: A, authenticated: false}
+    steps:
+      - {actor: A, action: browseGatherings, as: result}
+    then:
+      result: {success: false, error: UNAUTHORIZED}

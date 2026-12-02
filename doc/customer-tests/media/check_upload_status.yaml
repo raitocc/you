@@ -1,0 +1,86 @@
+# MEDIA-02 查询图片上传就绪状态
+## 约定
+### 1. 数据隔离：每条测试用例独立初始化与清理数据，用例间互不影响。
+### 2. 实体标识前缀：
+#### - A, B, C, D：已注册测试用户（未显式声明 authenticated: false 时，默认已登录）。
+#### - IMG1~IMG3：图片资源标识（readyImages 为已登记有效图片，failedImages 为上传失败或类型不合法的图片，deletedImages 为已删除的图片）。
+### 3. 变量引用：as: <var> 保存当前步骤输出；$<var>.<field> 引用其字段值（如 $upload.fileId）。
+### 4. 断言视角：browse* 动作断言持久化后的可见结果，列表中的 ID 按展示顺序排列。
+### 5. ready 为 true 当且仅当文件已登记、未删除、属于当前用户且 MIME 在图片白名单内；其余情况返回 false。
+id: MEDIA-UPLOAD-STATUS
+module: media
+
+tests:
+  - name: shouldReturnReadyWhenOwnedImageIsRegistered
+    comment: 当前用户查询本人已登记的有效图片时，查询图片上传就绪状态，成功
+    given:
+      user: A
+      readyImages: [IMG1]
+    steps:
+      - {actor: A, action: browseUploadStatus, fileId: IMG1, as: status}
+    then:
+      status: {success: true, fileId: IMG1, ready: true}
+
+  - name: shouldReturnNotReadyWhenUploadHasNotBeenRegistered
+    comment: 图片仅申请了上传地址、尚未完成登记时，查询图片上传就绪状态，成功
+    given: {user: A, authenticated: true}
+    steps:
+      - {actor: A, action: createUpload, byteSize: 1024, mimeType: "image/png", as: upload}
+      - {actor: A, action: browseUploadStatus, fileId: $upload.fileId, as: status}
+    then:
+      upload: {success: true, fileIdPresent: true, urlPresent: true}
+      status: {success: true, fileId: $upload.fileId, ready: false}
+
+  - name: shouldReturnNotReadyWhenImageBelongsToAnotherUser
+    comment: 当前用户查询他人登记的图片时，查询图片上传就绪状态，成功
+    given:
+      user: B
+      readyImages: [{id: IMG1, owner: A}]
+    steps:
+      - {actor: B, action: browseUploadStatus, fileId: IMG1, as: status}
+    then:
+      status: {success: true, fileId: IMG1, ready: false}
+
+  - name: shouldReturnNotReadyWhenImageHasBeenDeleted
+    comment: 当前用户查询已删除的本人图片时，查询图片上传就绪状态，成功
+    given:
+      user: A
+      deletedImages: [IMG1]
+    steps:
+      - {actor: A, action: browseUploadStatus, fileId: IMG1, as: status}
+    then:
+      status: {success: true, fileId: IMG1, ready: false}
+
+  - name: shouldReturnNotReadyWhenImageTypeIsUnsupported
+    comment: 当前用户查询类型不合法的文件时，查询图片上传就绪状态，成功
+    given:
+      user: A
+      failedImages: [IMG2]
+    steps:
+      - {actor: A, action: browseUploadStatus, fileId: IMG2, as: status}
+    then:
+      status: {success: true, fileId: IMG2, ready: false}
+
+  - name: shouldReturnNotReadyWhenFileIsUnknown
+    comment: 当前用户查询不存在的文件时，查询图片上传就绪状态，成功
+    given: {user: A, authenticated: true}
+    steps:
+      - {actor: A, action: browseUploadStatus, fileId: "019a48d0-0000-7000-8000-000000000099", as: status}
+    then:
+      status: {success: true, fileId: "019a48d0-0000-7000-8000-000000000099", ready: false}
+
+  - name: shouldRejectUploadStatusWhenUserIsUnauthenticated
+    comment: 用户未登录时，查询图片上传就绪状态，失败
+    given: {user: A, authenticated: false}
+    steps:
+      - {actor: A, action: browseUploadStatus, fileId: IMG1, as: result}
+    then:
+      result: {success: false, error: UNAUTHORIZED}
+
+  - name: shouldRejectUploadStatusWhenFileIdIsInvalid
+    comment: 文件标识不是合法 UUID 时，查询图片上传就绪状态，失败
+    given: {user: A, authenticated: true}
+    steps:
+      - {actor: A, action: browseUploadStatus, fileId: "not-a-uuid", as: result}
+    then:
+      result: {success: false, error: INVALID_ARGUMENT}

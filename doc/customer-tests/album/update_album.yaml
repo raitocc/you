@@ -1,0 +1,134 @@
+# A04 编辑时光信息
+## 约定
+### 1. 数据隔离：每条用例独立初始化与清理数据，用例间互不影响。
+### 2. 实体标识前缀：
+#### - A, B, C, D：已注册测试用户（未显式声明 authenticated: false 时，默认已登录）。
+#### - IMG1~IMG3：图片资源标识（readyImages 为已就绪图片，failedImages 为上传失败的附件）。
+#### - M1~M3：瞬间标识（author 为作者，未声明 status 时默认有效）。
+#### - AL1, AL2：时光标识（owner 为所有者，未声明 status 时默认有效）。
+### 3. 变量引用：as: <var> 保存当前步骤输出；$<var>.<field> 引用其字段值（如 $result.id）。
+### 4. 断言视角：browse* 动作断言持久化后的可见结果，列表中的 ID 按展示顺序排列。
+### 5. updateAlbum 为全量修改：名称必填，介绍和封面显式传 null 表示清空，不修改时光中的瞬间。
+id: ALBUM-UPDATE
+module: album
+
+tests:
+  - name: shouldSaveDisplayInfoWhenOwnerUpdatesCompleteFields
+    comment: 时光所有者修改名称、介绍和封面时，保存时光信息，成功
+    given:
+      user: A
+      readyImages: [IMG1, IMG2]
+      moments:
+        - {id: M1, author: A, content: "第一天", memoryTime: "2026-11-18T10:00:00Z"}
+        - {id: M2, author: A, content: "第二天", memoryTime: "2026-11-19T10:00:00Z"}
+      albums:
+        - {id: AL1, owner: A, name: "旅行记录", description: "旧的介绍", cover: IMG1, momentIds: [M1, M2]}
+    steps:
+      - actor: A
+        action: updateAlbum
+        albumId: AL1
+        name: "海边旅行"
+        description: "新的介绍"
+        cover: IMG2
+        as: result
+      - {actor: A, action: browseAlbumDetail, albumId: AL1, as: detail}
+      - {actor: A, action: browseAlbums, as: list}
+    then:
+      result:
+        success: true
+        name: "海边旅行"
+        description: "新的介绍"
+        cover: IMG2
+        organizeMode: manual
+        momentCount: 2
+      detail: {success: true, name: "海边旅行", description: "新的介绍", cover: IMG2, momentCount: 2}
+      list: {items: [{id: AL1, name: "海边旅行", cover: IMG2}]}
+
+  - name: shouldClearDescriptionAndCoverWhenOwnerSubmitsNull
+    comment: 时光所有者清空介绍和封面时，保存时光信息，成功
+    given:
+      user: A
+      readyImages: [IMG1]
+      albums:
+        - {id: AL1, owner: A, name: "旅行记录", description: "旧的介绍", cover: IMG1, momentIds: []}
+    steps:
+      - {actor: A, action: updateAlbum, albumId: AL1, name: "旅行记录", description: null, cover: null, as: result}
+      - {actor: A, action: browseAlbumDetail, albumId: AL1, as: detail}
+    then:
+      result: {success: true, name: "旅行记录", description: null, cover: null}
+      detail: {description: null, cover: null, momentCount: 0}
+
+  - name: shouldKeepTimelineUnchangedWhenOwnerOnlyUpdatesInfo
+    comment: 时光所有者只修改展示信息时，保存时光信息，成功
+    given:
+      user: A
+      moments:
+        - {id: M1, author: A, content: "第一天", memoryTime: "2026-11-18T10:00:00Z"}
+        - {id: M2, author: A, content: "第二天", memoryTime: "2026-11-19T10:00:00Z"}
+      albums:
+        - {id: AL1, owner: A, name: "旅行记录", momentIds: [M1, M2]}
+    steps:
+      - {actor: A, action: updateAlbum, albumId: AL1, name: "旅行记录（新）", description: "补充介绍", cover: null, as: result}
+      - {actor: A, action: browseAlbumMoments, albumId: AL1, as: timeline}
+    then:
+      result: {success: true, momentCount: 2}
+      timeline: {itemIds: [M1, M2]}
+
+  - name: shouldRejectUpdateWhenNameIsBlank
+    comment: 时光名称修改为空白时，保存时光信息，失败
+    given:
+      user: A
+      albums: [{id: AL1, owner: A, name: "旅行记录", description: "旧的介绍", momentIds: []}]
+    steps:
+      - {actor: A, action: updateAlbum, albumId: AL1, name: "   ", description: "新的介绍", cover: null, as: result}
+      - {actor: A, action: browseAlbumDetail, albumId: AL1, as: detail}
+    then:
+      result: {success: false, error: INVALID_ARGUMENT}
+      detail: {name: "旅行记录", description: "旧的介绍"}
+
+  - name: shouldRejectUpdateWhenReaderIsNotOwner
+    comment: 非所有者修改他人时光信息时，保存时光信息，失败
+    given:
+      user: B
+      albums: [{id: AL1, owner: A, name: "旅行记录", description: "旧的介绍", momentIds: []}]
+    steps:
+      - {actor: B, action: updateAlbum, albumId: AL1, name: "被改名的时光", description: "被改写的介绍", cover: null, as: result}
+      - {actor: A, action: browseAlbumDetail, albumId: AL1, as: detail}
+    then:
+      result: {success: false, error: FORBIDDEN}
+      detail: {name: "旅行记录", description: "旧的介绍"}
+
+  - name: shouldKeepPriorInfoWhenReplacementCoverIsUnavailable
+    comment: 提交的替换封面不可用时，保存时光信息，失败
+    given:
+      user: A
+      readyImages: [IMG1]
+      failedImages: [IMG2]
+      albums: [{id: AL1, owner: A, name: "旅行记录", description: "旧的介绍", cover: IMG1, momentIds: []}]
+    steps:
+      - {actor: A, action: updateAlbum, albumId: AL1, name: "海边旅行", description: "新的介绍", cover: IMG2, as: result}
+      - {actor: A, action: browseAlbumDetail, albumId: AL1, as: detail}
+    then:
+      result: {success: false, error: FILE_NOT_USABLE}
+      detail: {name: "旅行记录", description: "旧的介绍", cover: IMG1}
+
+  - name: shouldRejectUpdateWhenAlbumIsDeleted
+    comment: 时光已被所有者删除时，再次修改时光信息，失败
+    given:
+      user: A
+      albums: [{id: AL1, owner: A, name: "已删除时光", status: deleted, momentIds: []}]
+    steps:
+      - {actor: A, action: updateAlbum, albumId: AL1, name: "尝试恢复", description: null, cover: null, as: result}
+    then:
+      result: {success: false, error: ALBUM_NOT_FOUND}
+
+  - name: shouldRejectUpdateWhenUserIsUnauthenticated
+    comment: 用户未登录时，修改自己的时光信息，失败
+    given:
+      user: A
+      authenticated: false
+      albums: [{id: AL1, owner: A, name: "旅行记录", momentIds: []}]
+    steps:
+      - {actor: A, action: updateAlbum, albumId: AL1, name: "海边旅行", description: null, cover: null, as: result}
+    then:
+      result: {success: false, error: UNAUTHORIZED}

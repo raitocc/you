@@ -1,0 +1,105 @@
+# A06 删除时光
+## 约定
+### 1. 数据隔离：每条用例独立初始化与清理数据，用例间互不影响。
+### 2. 实体标识前缀：
+#### - A, B, C, D：已注册测试用户（未显式声明 authenticated: false 时，默认已登录）。
+#### - M1~M3：瞬间标识（author 为作者，未声明 status 时默认有效）。
+#### - AL1, AL2：时光标识（owner 为所有者，未声明 status 时默认有效）。
+#### - C1：圈子标识；S1：已建立的圈子分享记录（未声明 status 时默认有效）。
+### 3. 变量引用：as: <var> 保存当前步骤输出；$<var>.<field> 引用其字段值（如 $result.id）。
+### 4. 断言视角：browse* 动作断言持久化后的可见结果，列表中的 ID 按展示顺序排列。
+### 5. 删除时光只删除集合和关联，不删除其中的原瞬间，也不影响瞬间所属的其他时光。
+id: ALBUM-DELETE
+module: album
+
+tests:
+  - name: shouldDeleteAlbumAndKeepMomentsWhenOwnerDeletesIt
+    comment: 时光所有者删除包含瞬间的时光时，删除时光，成功
+    given:
+      user: A
+      moments:
+        - {id: M1, author: A, content: "第一天", memoryTime: "2026-11-18T10:00:00Z"}
+        - {id: M2, author: A, content: "第二天", memoryTime: "2026-11-19T10:00:00Z"}
+      albums:
+        - {id: AL1, owner: A, name: "旅行记录", momentIds: [M1, M2]}
+        - {id: AL2, owner: A, name: "年度记录", momentIds: [M2]}
+    steps:
+      - {actor: A, action: deleteAlbum, albumId: AL1, as: result}
+      - {actor: A, action: browseAlbums, as: albums}
+      - {actor: A, action: browseAlbumDetail, albumId: AL1, as: detail}
+      - {actor: A, action: browseAlbumMoments, albumId: AL1, as: timeline}
+      - {actor: A, action: browseYours, as: yours}
+      - {actor: A, action: browseAlbumDetail, albumId: AL2, as: other}
+      - {actor: A, action: browseAlbumMoments, albumId: AL2, as: otherTimeline}
+    then:
+      result: {success: true}
+      albums: {itemIds: [AL2]}
+      detail: {success: false, error: ALBUM_NOT_FOUND, contentReturned: false}
+      timeline: {success: false, error: ALBUM_NOT_FOUND, contentReturned: false}
+      yours: {itemIds: [M2, M1]}
+      other: {momentCount: 1}
+      otherTimeline: {itemIds: [M2]}
+
+  - name: shouldKeepStateUnchangedWhenOwnerRetriesDeletion
+    comment: 时光已被删除时，所有者重试删除同一时光，成功
+    given:
+      user: A
+      moments: [{id: M1, author: A, content: "保留的记录", memoryTime: "2026-11-18T10:00:00Z"}]
+      albums: [{id: AL1, owner: A, name: "旅行记录", momentIds: [M1]}]
+    steps:
+      - {actor: A, action: deleteAlbum, albumId: AL1, as: first}
+      - {actor: A, action: deleteAlbum, albumId: AL1, as: retry}
+      - {actor: A, action: browseAlbums, as: albums}
+      - {actor: A, action: browseYours, as: yours}
+    then:
+      first: {success: true}
+      retry: {success: true}
+      albums: {items: []}
+      yours: {itemIds: [M1]}
+
+  - name: shouldRejectDeletionWhenReaderIsNotOwner
+    comment: 非所有者删除他人时光时，删除时光，失败
+    given:
+      user: B
+      moments: [{id: M1, author: A, content: "他人的记录", memoryTime: "2026-11-18T10:00:00Z"}]
+      albums: [{id: AL1, owner: A, name: "旅行记录", momentIds: [M1]}]
+    steps:
+      - {actor: B, action: deleteAlbum, albumId: AL1, as: result}
+      - {actor: A, action: browseAlbums, as: albums}
+      - {actor: A, action: browseAlbumMoments, albumId: AL1, as: timeline}
+    then:
+      result: {success: false, error: FORBIDDEN}
+      albums: {itemIds: [AL1]}
+      timeline: {itemIds: [M1]}
+
+  - name: shouldWithdrawCircleShareWhenSharedAlbumIsDeleted
+    comment: 时光已分享到圈子时，所有者删除该时光，成功
+    given:
+      user: A
+      circles: [{id: C1, members: [A, B]}]
+      moments: [{id: M1, author: A, content: "旅行照片", memoryTime: "2026-11-18T10:00:00Z"}]
+      albums: [{id: AL1, owner: A, name: "旅行记录", momentIds: [M1]}]
+      shares:
+        - {id: S1, objectType: album, objectId: AL1, sharer: A, recipients: [B], source: C1, sharedAt: "2026-11-21T10:00:00Z"}
+    steps:
+      - {actor: B, action: browseCircleShares, circleId: C1, as: before}
+      - {actor: A, action: deleteAlbum, albumId: AL1, as: result}
+      - {actor: B, action: browseCircleShares, circleId: C1, as: after}
+      - {actor: B, action: browseRelated, as: related}
+    then:
+      before: {albumIds: [AL1]}
+      result: {success: true}
+      after: {albumIds: []}
+      related: {objectIds: []}
+
+  - name: shouldRejectDeletionWhenUserIsUnauthenticated
+    comment: 用户未登录时，删除自己的时光，失败
+    given:
+      user: A
+      authenticated: false
+      moments: [{id: M1, author: A, content: "保留的记录"}]
+      albums: [{id: AL1, owner: A, name: "旅行记录", momentIds: [M1]}]
+    steps:
+      - {actor: A, action: deleteAlbum, albumId: AL1, as: result}
+    then:
+      result: {success: false, error: UNAUTHORIZED}

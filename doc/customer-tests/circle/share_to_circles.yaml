@@ -1,0 +1,152 @@
+# C06 分享到多个圈子
+## 约定
+### 1. 数据隔离：每条测试用例独立初始化与清理数据，用例间互不影响。
+### 2. 实体标识前缀：
+#### - A, B, C, D：已注册测试用户（未显式声明 authenticated: false 时，默认已登录）。
+#### - C1, C2：圈子标识（creator 为创建者，members 为有效成员，未声明 status 时默认正常）。
+#### - M1~M4：瞬间标识（author 为作者，未声明 status 时默认有效）。
+#### - AL1, AL2：时光标识（owner 为所有者，未声明 status 时默认有效）。
+#### - S1, S2：圈子分享标识（objectType 为 moment/album，objectId 为原内容，sharer 为分享者，source 为目标圈子，status: revoked 表示已撤回）。
+### 3. 变量引用：as: <var> 保存当前步骤输出；$<var>.<field> 引用其字段值（如 $result.id）。
+### 4. 断言视角：browse* 动作断言持久化后的可见结果，列表中的 ID 按展示顺序排列。
+### 5. 分享只建立引用，不复制内容；同一原内容在同一圈子只保留一条分享，撤回后再次分享恢复原记录。
+id: CIRCLE-SHARE
+module: circle
+
+tests:
+  - name: shouldShareMomentToMultipleCirclesWhenUserIsMember
+    comment: 瞬间作者同时是多个圈子的成员时，将瞬间分享到多个圈子，成功
+    given:
+      user: A
+      circles:
+        - {id: C1, creator: A, name: "圈子一", members: [A]}
+        - {id: C2, creator: B, name: "圈子二", members: [A, B]}
+      moments: [{id: M1, author: A, content: "一起看展", memoryTime: "2026-11-18T10:00:00Z"}]
+    steps:
+      - {actor: A, action: shareToCircles, objectType: moment, objectId: M1, circleIds: [C1, C2], as: shared}
+      - {actor: A, action: browseCircleShares, circleId: C1, as: first}
+      - {actor: A, action: browseCircleShares, circleId: C2, as: second}
+    then:
+      shared: {success: true}
+      first: {success: true, momentIds: [M1], objectIds: [M1]}
+      second: {success: true, momentIds: [M1], objectIds: [M1]}
+
+  - name: shouldShareAlbumToMultipleCirclesWhenUserIsOwner
+    comment: 时光所有者同时是多个圈子的成员时，将时光分享到多个圈子，成功
+    given:
+      user: A
+      circles:
+        - {id: C1, creator: A, name: "圈子一", members: [A]}
+        - {id: C2, creator: B, name: "圈子二", members: [A, B]}
+      albums: [{id: AL1, owner: A, name: "旅行时光", momentIds: [M1]}]
+      moments: [{id: M1, author: A, content: "第一天"}]
+    steps:
+      - {actor: A, action: shareToCircles, objectType: album, objectId: AL1, circleIds: [C1, C2], as: shared}
+      - {actor: A, action: browseCircleShares, circleId: C1, as: first}
+      - {actor: A, action: browseCircleShares, circleId: C2, as: second}
+    then:
+      shared: {success: true}
+      first: {success: true, albumIds: [AL1], objectIds: [AL1]}
+      second: {success: true, albumIds: [AL1], objectIds: [AL1]}
+
+  - name: shouldKeepSingleShareWhenSameContentIsSharedAgain
+    comment: 瞬间已分享到同一圈子时，再次分享该瞬间到该圈子，成功
+    given:
+      user: A
+      circles: [{id: C1, creator: A, name: "旅行圈", members: [A]}]
+      moments: [{id: M1, author: A, content: "共同的照片"}]
+      shares:
+        - {id: S1, objectType: moment, objectId: M1, sharer: A, source: C1, sharedAt: "2026-11-21T10:00:00Z"}
+    steps:
+      - {actor: A, action: shareToCircles, objectType: moment, objectId: M1, circleIds: [C1], as: shared}
+      - {actor: A, action: browseCircleShares, circleId: C1, as: feed}
+    then:
+      shared: {success: true}
+      feed:
+        success: true
+        shareIds: [S1]
+        items: [{id: S1, objectType: moment, objectId: M1, sharedAt: "2026-11-21T10:00:00Z"}]
+
+  - name: shouldRestoreWithdrawnShareWhenContentIsSharedAgain
+    comment: 瞬间在该圈子的分享已撤回时，再次分享该瞬间，成功
+    given:
+      user: A
+      circles: [{id: C1, creator: A, name: "旅行圈", members: [A]}]
+      moments: [{id: M1, author: A, content: "共同的照片"}]
+      shares:
+        - {id: S1, objectType: moment, objectId: M1, sharer: A, source: C1, sharedAt: "2026-11-21T10:00:00Z", status: revoked}
+    steps:
+      - {actor: A, action: shareToCircles, objectType: moment, objectId: M1, circleIds: [C1], as: shared}
+      - {actor: A, action: browseCircleShares, circleId: C1, as: feed}
+    then:
+      shared: {success: true}
+      feed:
+        success: true
+        shareIds: [S1]
+        items: [{id: S1, objectType: moment, objectId: M1, sharedAtPresent: true}]
+
+  - name: shouldRejectWholeSharingWhenAnyTargetCircleIsUnavailable
+    comment: 多个目标圈子中有一个不是本人所在的有效圈子时，分享瞬间到多个圈子，失败
+    given:
+      user: A
+      circles:
+        - {id: C1, creator: A, name: "本人圈子", members: [A]}
+        - {id: C2, creator: B, name: "他人圈子", members: [B]}
+      moments: [{id: M1, author: A, content: "共同的照片"}]
+    steps:
+      - {actor: A, action: shareToCircles, objectType: moment, objectId: M1, circleIds: [C1, C2], as: shared}
+      - {actor: A, action: browseCircleShares, circleId: C1, as: feed}
+    then:
+      shared: {success: false, error: CIRCLE_NOT_FOUND}
+      feed: {success: true, items: []}
+
+  - name: shouldRejectSharingWhenUserIsNotContentOwner
+    comment: 用户分享他人发布的瞬间时，将瞬间分享到圈子，失败
+    given:
+      user: A
+      circles: [{id: C1, creator: A, name: "旅行圈", members: [A]}]
+      moments: [{id: M1, author: B, content: "他人的瞬间"}]
+    steps:
+      - {actor: A, action: shareToCircles, objectType: moment, objectId: M1, circleIds: [C1], as: shared}
+      - {actor: A, action: browseCircleShares, circleId: C1, as: feed}
+    then:
+      shared: {success: false, error: FORBIDDEN}
+      feed: {success: true, items: []}
+
+  - name: shouldRejectSharingWhenSourceMomentIsDeleted
+    comment: 原瞬间已删除时，作者将瞬间分享到圈子，失败
+    given:
+      user: A
+      circles: [{id: C1, creator: A, name: "旅行圈", members: [A]}]
+      moments: [{id: M1, author: A, content: "已删除的瞬间", status: deleted}]
+    steps:
+      - {actor: A, action: shareToCircles, objectType: moment, objectId: M1, circleIds: [C1], as: shared}
+    then:
+      shared: {success: false, error: MOMENT_NOT_FOUND}
+
+  - name: shouldRejectSharingWhenCircleSelectionIsEmptyOrRepeated
+    comment: 未选择圈子或重复选择同一圈子时，分享瞬间到多个圈子，失败
+    given:
+      user: A
+      circles: [{id: C1, creator: A, name: "旅行圈", members: [A]}]
+      moments: [{id: M1, author: A, content: "共同的照片"}]
+    steps:
+      - {actor: A, action: shareToCircles, objectType: moment, objectId: M1, circleIds: [], as: emptySelection}
+      - {actor: A, action: shareToCircles, objectType: moment, objectId: M1, circleIds: [C1, C1], as: repeatedSelection}
+      - {actor: A, action: browseCircleShares, circleId: C1, as: feed}
+    then:
+      emptySelection: {success: false, error: INVALID_ARGUMENT}
+      repeatedSelection: {success: false, error: INVALID_ARGUMENT}
+      feed: {success: true, items: []}
+
+  - name: shouldRejectSharingWhenUserIsUnauthenticated
+    comment: 用户未登录时，将瞬间分享到圈子，失败
+    given:
+      user: A
+      authenticated: false
+      circles: [{id: C1, creator: A, name: "旅行圈", members: [A]}]
+      moments: [{id: M1, author: A, content: "共同的照片"}]
+    steps:
+      - {actor: A, action: shareToCircles, objectType: moment, objectId: M1, circleIds: [C1], as: result}
+    then:
+      result: {success: false, error: UNAUTHORIZED}

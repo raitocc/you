@@ -1,0 +1,79 @@
+# G01 新建同行
+## 约定
+### 1. 数据隔离：每条测试用例独立初始化与清理数据，用例间互不影响。
+### 2. 实体标识前缀：
+#### - A, B, C, D：已注册测试用户（未显式声明 authenticated: false 时，默认已登录）。
+#### - G1, G2：同行标识（creator 为创建者，members 为有效成员，未声明 status 时默认进行中）。
+### 3. 变量引用：as: <var> 保存当前步骤输出；$<var>.<field> 引用其字段值（如 $result.id）。
+### 4. 断言视角：browse* 动作断言持久化后的可见结果，列表中的 ID 按展示顺序排列。
+### 5. 名称去除首尾空白后保存，介绍选填；创建者创建成功后自动成为唯一有效成员，并获得系统生成的长期邀请码。
+id: GATHERING-CREATE
+module: gathering
+
+tests:
+  - name: shouldCreateOngoingGatheringWhenNameIsValid
+    comment: 用户已登录并填写有效名称时，新建同行，成功
+    given: {user: A, authenticated: true}
+    steps:
+      - {actor: A, action: createGathering, name: "  旅行记录  ", description: null, as: result}
+      - {actor: A, action: browseGatherings, as: list}
+      - {actor: A, action: browseGatheringDetail, gatheringId: $result.id, as: detail}
+      - {actor: A, action: browseGatheringMembers, gatheringId: $result.id, as: members}
+    then:
+      result:
+        success: true
+        name: "旅行记录"
+        description: null
+        status: ONGOING
+        creator: A
+        memberCount: 1
+        momentCount: 0
+        hasInviteCode: true
+      list:
+        success: true
+        itemIds: [$result.id]
+        items:
+          - {id: $result.id, name: "旅行记录", status: ONGOING, creator: A, memberCount: 1, momentCount: 0}
+      detail: {status: ONGOING, creator: A, memberCount: 1, momentCount: 0}
+      members: {success: true, userIds: [A]}
+
+  - name: shouldKeepOptionalDescriptionWhenCreatorProvidesIt
+    comment: 用户已登录并填写介绍时，新建同行，成功
+    given: {user: A, authenticated: true}
+    steps:
+      - {actor: A, action: createGathering, name: "旅行记录", description: "三天的行程", as: result}
+      - {actor: A, action: browseGatheringDetail, gatheringId: $result.id, as: detail}
+    then:
+      result: {success: true, name: "旅行记录", description: "三天的行程", creator: A}
+      detail: {success: true, name: "旅行记录", description: "三天的行程", memberCount: 1, momentCount: 0}
+
+  - name: shouldAllowDuplicateNameWhenCreatorAlreadyHasGathering
+    comment: 创建者已有同名同行时，新建同名同行，成功
+    given:
+      user: A
+      authenticated: true
+      gatherings: [{id: G1, creator: A, name: "旅行记录", members: [A]}]
+    steps:
+      - {actor: A, action: createGathering, name: "旅行记录", description: null, as: result}
+      - {actor: A, action: browseGatheringDetail, gatheringId: G1, as: existing}
+    then:
+      result: {success: true, name: "旅行记录", creator: A, memberCount: 1, momentCount: 0}
+      existing: {success: true, name: "旅行记录", memberCount: 1}
+
+  - name: shouldRejectCreationWhenNameIsBlank
+    comment: 同行名称为空白时，新建同行，失败
+    given: {user: A, authenticated: true}
+    steps:
+      - {actor: A, action: createGathering, name: "   ", description: null, as: result}
+      - {actor: A, action: browseGatherings, as: list}
+    then:
+      result: {success: false, error: INVALID_ARGUMENT}
+      list: {success: true, items: []}
+
+  - name: shouldRejectCreationWhenUserIsUnauthenticated
+    comment: 用户未登录时，新建同行，失败
+    given: {user: A, authenticated: false}
+    steps:
+      - {actor: A, action: createGathering, name: "旅行记录", description: null, as: result}
+    then:
+      result: {success: false, error: UNAUTHORIZED}

@@ -1,0 +1,78 @@
+# C08 查看圈子详情
+## 约定
+### 1. 数据隔离：每条测试用例独立初始化与清理数据，用例间互不影响。
+### 2. 实体标识前缀：
+#### - A, B, C, D：已注册测试用户（未显式声明 authenticated: false 时，默认已登录）。
+#### - C1, C2：圈子标识（creator 为创建者，members 为有效成员，leftMembers 为主动退出成员，未声明 status 时默认正常）。
+### 3. 变量引用：as: <var> 保存当前步骤输出；$<var>.<field> 引用其字段值（如 $result.id）。
+### 4. 断言视角：browse* 动作断言持久化后的可见结果，列表中的 ID 按展示顺序排列。
+### 5. 详情只对当前有效成员开放，成员列表按加入时间正序，members 数组顺序即成员加入时间顺序；成员仅返回公开资料。
+id: CIRCLE-BROWSE-DETAIL
+module: circle
+
+tests:
+  - name: shouldShowCircleInfoAndMembersWhenMemberOpensDetail
+    comment: 普通成员打开圈子详情时，查看圈子信息和成员，成功
+    given:
+      user: B
+      readyImages: [IMG1]
+      circles:
+        - {id: C1, creator: A, name: "旅行圈", description: "三天的行程", avatar: IMG1, members: [A, B], inviteEnabled: true}
+    steps:
+      - {actor: B, action: browseCircleDetail, circleId: C1, as: detail}
+    then:
+      detail:
+        success: true
+        id: C1
+        name: "旅行圈"
+        description: "三天的行程"
+        creator: A
+        memberCount: 2
+        isCreator: false
+        inviteEnabled: true
+        avatar: IMG1
+        avatarUrlPresent: true
+        members:
+          - {user: A, isCreator: true}
+          - {user: B, isCreator: false}
+
+  - name: shouldDenyDetailWhenReaderIsNotMember
+    comment: 非成员打开他人圈子详情时，查看圈子详情，失败
+    given:
+      user: C
+      circles: [{id: C1, creator: A, name: "旅行圈", members: [A, B]}]
+    steps:
+      - {actor: C, action: browseCircleDetail, circleId: C1, as: detail}
+    then:
+      detail: {success: false, error: CIRCLE_NOT_FOUND, contentReturned: false}
+
+  - name: shouldDenyDetailWhenCircleIsDissolved
+    comment: 圈子已被创建者解散时，成员查看该圈子详情，失败
+    given:
+      user: B
+      circles: [{id: C1, creator: A, name: "已解散圈子", status: dissolved, members: [A, B]}]
+    steps:
+      - {actor: B, action: browseCircleDetail, circleId: C1, as: detail}
+    then:
+      detail: {success: false, error: CIRCLE_NOT_FOUND, contentReturned: false}
+
+  - name: shouldDenyDetailWhenMemberHasLeft
+    comment: 成员已退出圈子时，再次查看该圈子详情，失败
+    given:
+      user: B
+      circles: [{id: C1, creator: A, name: "旅行圈", members: [A], leftMembers: [B]}]
+    steps:
+      - {actor: B, action: browseCircleDetail, circleId: C1, as: detail}
+    then:
+      detail: {success: false, error: CIRCLE_NOT_FOUND, contentReturned: false}
+
+  - name: shouldRejectBrowsingCircleDetailWhenUserIsUnauthenticated
+    comment: 用户未登录时，查看圈子详情，失败
+    given:
+      user: B
+      authenticated: false
+      circles: [{id: C1, creator: A, name: "旅行圈", members: [A, B]}]
+    steps:
+      - {actor: B, action: browseCircleDetail, circleId: C1, as: detail}
+    then:
+      detail: {success: false, error: UNAUTHORIZED, contentReturned: false}

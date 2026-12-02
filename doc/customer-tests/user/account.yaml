@@ -1,0 +1,204 @@
+# U01 账号
+## 约定
+### 1. 数据隔离：每条测试用例独立初始化与清理数据，用例间互不影响。
+### 2. 实体标识前缀：
+#### - A, B, C, D：已注册测试用户（username 为登录账号，password 为已知密码，nickname 为初始昵称；未显式声明 authenticated: false 时，默认已登录）。
+#### - users：用户夹具，声明 id、username、password、nickname 和 avatar。
+#### - IMG1~IMG3：图片资源标识（readyImages 为已就绪图片，failedImages 为上传失败的附件）。
+### 3. 变量引用：as: <var> 保存当前步骤输出；$<var>.<field> 引用其字段值（如 $login.accessToken）。
+### 4. 断言视角：browse* 动作断言持久化后的可见结果，列表中的 ID 按展示顺序排列。
+### 5. register 和 login 为公开接口；logout 与资料接口通过 token 指定访问令牌；passwordReturned 为 false 表示响应不含密码或密码散列。
+### 6. 当前服务端未提供找回账号或重设密码接口，本文件覆盖注册、登录和退出登录。
+id: USER-ACCOUNT
+module: user
+
+tests:
+  - name: shouldRegisterAndLoginWhenCredentialsAreValid
+    comment: 未登录用户填写有效注册信息时，注册并登录账号，成功
+    given: {authenticated: false}
+    steps:
+      - actor: A
+        action: register
+        username: "New_Alice_2026"
+        password: "aaaa1111"
+        nickname: "  小橘  "
+        as: registered
+      - {actor: A, action: login, username: "New_Alice_2026", password: "aaaa1111", as: session}
+      - {actor: A, action: browseCurrentUser, token: $session.accessToken, as: me}
+    then:
+      registered:
+        success: true
+        username: "new_alice_2026"
+        nickname: "小橘"
+        avatar: null
+        avatarUrl: null
+        passwordReturned: false
+      session:
+        success: true
+        tokenType: "Bearer"
+        accessTokenPresent: true
+        expiresAtPresent: true
+        passwordReturned: false
+        user: {username: "new_alice_2026", nickname: "小橘"}
+      me: {success: true, username: "new_alice_2026", nickname: "小橘", avatar: null, avatarUrl: null}
+
+  - name: shouldAllowDuplicateNicknameWhenRegisteringAnotherAccount
+    comment: 用户使用已有账号的昵称注册时，注册账号，成功
+    given:
+      user: A
+      authenticated: false
+      users: [{id: A, username: "alice_2026", password: "aaaa1111", nickname: "小橘"}]
+    steps:
+      - actor: A
+        action: register
+        username: "bob_2026"
+        password: "bbbb1111"
+        nickname: "小橘"
+        as: registered
+    then:
+      registered: {success: true, username: "bob_2026", nickname: "小橘"}
+
+  - name: shouldRejectRegistrationWhenUsernameAlreadyExists
+    comment: 注册使用的账号标识已被占用时，注册账号，失败
+    given:
+      user: A
+      authenticated: false
+      users: [{id: A, username: "alice_2026", password: "aaaa1111", nickname: "小橘"}]
+    steps:
+      - actor: A
+        action: register
+        username: "ALICE_2026"
+        password: "bbbb1111"
+        nickname: "另一个昵称"
+        as: result
+      - {actor: A, action: login, username: "alice_2026", password: "aaaa1111", as: session}
+    then:
+      result: {success: false, error: USERNAME_ALREADY_EXISTS}
+      session: {success: true, user: {username: "alice_2026"}}
+
+  - name: shouldRejectRegistrationWhenUsernameFormatIsInvalid
+    comment: 注册账号不符合用户名格式时，注册账号，失败
+    given: {user: A, authenticated: false}
+    steps:
+      - {actor: A, action: register, username: "1alice", password: "aaaa1111", nickname: "小橘", as: result}
+    then:
+      result: {success: false, error: INVALID_ARGUMENT}
+
+  - name: shouldRejectRegistrationWhenPasswordIsWeak
+    comment: 注册密码不包含数字时，注册账号，失败
+    given: {user: A, authenticated: false}
+    steps:
+      - {actor: A, action: register, username: "new_alice_2026", password: "abcdefgh", nickname: "小橘", as: result}
+    then:
+      result: {success: false, error: INVALID_ARGUMENT}
+
+  - name: shouldRejectRegistrationWhenNicknameIsBlank
+    comment: 注册昵称为空白时，注册账号，失败
+    given: {user: A, authenticated: false}
+    steps:
+      - {actor: A, action: register, username: "new_alice_2026", password: "aaaa1111", nickname: "   ", as: result}
+    then:
+      result: {success: false, error: INVALID_ARGUMENT}
+
+  - name: shouldLoginWhenUsernameCaseDiffers
+    comment: 用户使用不同大小写的账号标识登录时，登录账号，成功
+    given:
+      user: A
+      authenticated: false
+      users: [{id: A, username: "alice_2026", password: "aaaa1111", nickname: "小橘"}]
+    steps:
+      - {actor: A, action: login, username: "ALICE_2026", password: "aaaa1111", as: session}
+      - {actor: A, action: browseCurrentUser, token: $session.accessToken, as: me}
+    then:
+      session:
+        success: true
+        tokenType: "Bearer"
+        accessTokenPresent: true
+        passwordReturned: false
+        user: {username: "alice_2026", nickname: "小橘"}
+      me: {success: true, username: "alice_2026", nickname: "小橘"}
+
+  - name: shouldRejectLoginWhenPasswordIsWrong
+    comment: 用户输入错误密码时，登录账号，失败
+    given:
+      user: A
+      authenticated: false
+      users: [{id: A, username: "alice_2026", password: "aaaa1111", nickname: "小橘"}]
+    steps:
+      - {actor: A, action: login, username: "alice_2026", password: "bbbb1111", as: result}
+    then:
+      result: {success: false, error: INVALID_CREDENTIALS}
+
+  - name: shouldRejectLoginWhenUsernameDoesNotExist
+    comment: 登录账号不存在时，登录账号，失败
+    given: {user: A, authenticated: false}
+    steps:
+      - {actor: A, action: login, username: "nobody_2026", password: "aaaa1111", as: result}
+    then:
+      result: {success: false, error: INVALID_CREDENTIALS}
+
+  - name: shouldRejectLoginWhenUsernameFormatIsInvalid
+    comment: 登录账号不符合用户名格式时，登录账号，失败
+    given: {user: A, authenticated: false}
+    steps:
+      - {actor: A, action: login, username: "1alice", password: "aaaa1111", as: result}
+    then:
+      result: {success: false, error: INVALID_ARGUMENT}
+
+  - name: shouldInvalidateTokenWhenUserLogsOut
+    comment: 用户退出登录时，当前访问令牌立即失效，成功
+    given:
+      user: A
+      users: [{id: A, username: "alice_2026", password: "aaaa1111", nickname: "小橘"}]
+    steps:
+      - {actor: A, action: login, username: "alice_2026", password: "aaaa1111", as: session}
+      - {actor: A, action: logout, token: $session.accessToken, as: logout}
+      - {actor: A, action: browseCurrentUser, token: $session.accessToken, as: after}
+    then:
+      logout: {success: true}
+      after: {success: false, error: UNAUTHORIZED}
+
+  - name: shouldKeepOtherSessionWhenOneTokenLogsOut
+    comment: 同一账号存在两个登录会话时，退出其中一个会话，成功
+    given:
+      user: A
+      users: [{id: A, username: "alice_2026", password: "aaaa1111", nickname: "小橘"}]
+    steps:
+      - {actor: A, action: login, username: "alice_2026", password: "aaaa1111", as: first}
+      - {actor: A, action: login, username: "alice_2026", password: "aaaa1111", as: second}
+      - {actor: A, action: logout, token: $first.accessToken, as: logout}
+      - {actor: A, action: browseCurrentUser, token: $first.accessToken, as: firstAfter}
+      - {actor: A, action: browseCurrentUser, token: $second.accessToken, as: secondAfter}
+    then:
+      logout: {success: true}
+      firstAfter: {success: false, error: UNAUTHORIZED}
+      secondAfter: {success: true, username: "alice_2026"}
+
+  - name: shouldRejectRepeatedLogoutWhenTokenIsRevoked
+    comment: 访问令牌已退出登录时，再次退出登录，失败
+    given:
+      user: A
+      users: [{id: A, username: "alice_2026", password: "aaaa1111", nickname: "小橘"}]
+    steps:
+      - {actor: A, action: login, username: "alice_2026", password: "aaaa1111", as: session}
+      - {actor: A, action: logout, token: $session.accessToken, as: first}
+      - {actor: A, action: logout, token: $session.accessToken, as: retry}
+    then:
+      first: {success: true}
+      retry: {success: false, error: UNAUTHORIZED}
+
+  - name: shouldRejectLogoutWhenTokenIsMissing
+    comment: 用户未登录时，退出登录，失败
+    given: {user: A, authenticated: false}
+    steps:
+      - {actor: A, action: logout, as: result}
+    then:
+      result: {success: false, error: UNAUTHORIZED}
+
+  - name: shouldRejectCurrentUserWhenTokenIsInvalid
+    comment: 用户携带无效访问令牌时，查看本人资料，失败
+    given: {user: A, authenticated: false}
+    steps:
+      - {actor: A, action: browseCurrentUser, token: "invalid-token", as: result}
+    then:
+      result: {success: false, error: UNAUTHORIZED}

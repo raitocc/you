@@ -1,0 +1,137 @@
+# C07 撤回圈子分享
+## 约定
+### 1. 数据隔离：每条测试用例独立初始化与清理数据，用例间互不影响。
+### 2. 实体标识前缀：
+#### - A, B, C, D：已注册测试用户（未显式声明 authenticated: false 时，默认已登录）。
+#### - C1, C2：圈子标识（creator 为创建者，members 为有效成员，未声明 status 时默认正常）。
+#### - M1~M4：瞬间标识（author 为作者，未声明 status 时默认有效）。
+#### - S1, S2：圈子分享标识（objectType 为 moment/album，objectId 为原内容，sharer 为分享者，source 为目标圈子，status: revoked 表示已撤回）。
+### 3. 变量引用：as: <var> 保存当前步骤输出；$<var>.<field> 引用其字段值（如 $result.id）。
+### 4. 断言视角：browse* 动作断言持久化后的可见结果，列表中的 ID 按展示顺序排列。
+### 5. 撤回只取消当前圈子的分享关系，原瞬间或时光保留；分享者或圈子创建者可撤回，重复撤回成功。
+id: CIRCLE-WITHDRAW-SHARE
+module: circle
+
+tests:
+  - name: shouldWithdrawOwnShareWhenSharerChoosesIt
+    comment: 分享者撤回本人在圈内的分享时，撤回圈子分享，成功
+    given:
+      user: B
+      circles: [{id: C1, creator: A, name: "旅行圈", members: [A, B]}]
+      moments: [{id: M1, author: B, content: "一起看展"}]
+      shares:
+        - {id: S1, objectType: moment, objectId: M1, sharer: B, source: C1}
+    steps:
+      - {actor: B, action: withdrawCircleShare, circleId: C1, shareId: S1, as: result}
+      - {actor: B, action: browseCircleShares, circleId: C1, as: feed}
+      - {actor: B, action: browseYours, as: yours}
+    then:
+      result: {success: true}
+      feed: {success: true, items: []}
+      yours: {success: true, itemIds: [M1]}
+
+  - name: shouldWithdrawAnyShareWhenCircleCreatorChoosesIt
+    comment: 圈子创建者撤回其他成员在圈内的分享时，撤回圈子分享，成功
+    given:
+      user: A
+      circles: [{id: C1, creator: A, name: "旅行圈", members: [A, B]}]
+      moments: [{id: M1, author: B, content: "一起看展"}]
+      shares:
+        - {id: S1, objectType: moment, objectId: M1, sharer: B, source: C1}
+    steps:
+      - {actor: A, action: withdrawCircleShare, circleId: C1, shareId: S1, as: result}
+      - {actor: A, action: browseCircleShares, circleId: C1, as: feed}
+      - {actor: B, action: browseYours, as: yours}
+    then:
+      result: {success: true}
+      feed: {success: true, items: []}
+      yours: {success: true, itemIds: [M1]}
+
+  - name: shouldRejectWithdrawalWhenMemberIsNotSharerOrCreator
+    comment: 普通成员撤回他人分享时，撤回圈子分享，失败
+    given:
+      user: B
+      circles: [{id: C1, creator: A, name: "旅行圈", members: [A, B]}]
+      moments: [{id: M1, author: A, content: "他人的分享"}]
+      shares:
+        - {id: S1, objectType: moment, objectId: M1, sharer: A, source: C1}
+    steps:
+      - {actor: B, action: withdrawCircleShare, circleId: C1, shareId: S1, as: result}
+      - {actor: B, action: browseCircleShares, circleId: C1, as: feed}
+    then:
+      result: {success: false, error: FORBIDDEN}
+      feed: {success: true, shareIds: [S1]}
+
+  - name: shouldKeepStateWhenSharerRetriesWithdrawal
+    comment: 分享已撤回时，分享者再次撤回，成功
+    given:
+      user: B
+      circles: [{id: C1, creator: A, name: "旅行圈", members: [A, B]}]
+      moments: [{id: M1, author: B, content: "一起看展"}]
+      shares:
+        - {id: S1, objectType: moment, objectId: M1, sharer: B, source: C1}
+    steps:
+      - {actor: B, action: withdrawCircleShare, circleId: C1, shareId: S1, as: first}
+      - {actor: B, action: withdrawCircleShare, circleId: C1, shareId: S1, as: retry}
+      - {actor: B, action: browseCircleShares, circleId: C1, as: feed}
+    then:
+      first: {success: true}
+      retry: {success: true}
+      feed: {success: true, items: []}
+
+  - name: shouldKeepShareInOtherCircleWhenOneCircleWithdraws
+    comment: 同一瞬间分享到两个圈子时，分享者撤回其中一个圈子的分享，成功
+    given:
+      user: B
+      circles:
+        - {id: C1, creator: A, name: "圈子一", members: [A, B]}
+        - {id: C2, creator: A, name: "圈子二", members: [A, B]}
+      moments: [{id: M1, author: B, content: "共同的照片"}]
+      shares:
+        - {id: S1, objectType: moment, objectId: M1, sharer: B, source: C1}
+        - {id: S2, objectType: moment, objectId: M1, sharer: B, source: C2}
+    steps:
+      - {actor: B, action: withdrawCircleShare, circleId: C1, shareId: S1, as: result}
+      - {actor: B, action: browseCircleShares, circleId: C1, as: first}
+      - {actor: B, action: browseCircleShares, circleId: C2, as: second}
+    then:
+      result: {success: true}
+      first: {success: true, items: []}
+      second: {success: true, shareIds: [S2], momentIds: [M1]}
+
+  - name: shouldRejectWithdrawalWhenUserIsNotMember
+    comment: 非成员撤回圈内分享时，撤回圈子分享，失败
+    given:
+      user: C
+      circles: [{id: C1, creator: A, name: "旅行圈", members: [A, B]}]
+      moments: [{id: M1, author: B, content: "圈内分享"}]
+      shares:
+        - {id: S1, objectType: moment, objectId: M1, sharer: B, source: C1}
+    steps:
+      - {actor: C, action: withdrawCircleShare, circleId: C1, shareId: S1, as: result}
+    then:
+      result: {success: false, error: CIRCLE_NOT_FOUND}
+
+  - name: shouldRejectWithdrawalWhenShareDoesNotExist
+    comment: 分享记录不存在时，分享者撤回该分享，失败
+    given:
+      user: B
+      circles: [{id: C1, creator: A, name: "旅行圈", members: [A, B]}]
+    steps:
+      - {actor: B, action: withdrawCircleShare, circleId: C1, shareId: S9, as: result}
+    then:
+      result: {success: false, error: SHARE_NOT_FOUND}
+
+  - name: shouldRejectWithdrawalWhenUserIsUnauthenticated
+    comment: 用户未登录时，撤回本人在圈内的分享，失败
+    given:
+      user: B
+      authenticated: false
+      circles: [{id: C1, creator: A, name: "旅行圈", members: [A, B]}]
+      moments: [{id: M1, author: B, content: "圈内分享"}]
+      shares:
+        - {id: S1, objectType: moment, objectId: M1, sharer: B, source: C1}
+    steps:
+      - {actor: B, action: withdrawCircleShare, circleId: C1, shareId: S1, as: result}
+    then:
+      result: {success: false, error: UNAUTHORIZED}

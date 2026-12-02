@@ -1,0 +1,130 @@
+# C03 邀请成员
+## 约定
+### 1. 数据隔离：每条测试用例独立初始化与清理数据，用例间互不影响。
+### 2. 实体标识前缀：
+#### - A, B, C, D：已注册测试用户（未显式声明 authenticated: false 时，默认已登录）。
+#### - C1, C2：圈子标识（creator 为创建者，members 为有效成员，inviteCode 为长期邀请码，inviteEnabled 为邀请开关，未声明 status 时默认正常）。
+### 3. 变量引用：as: <var> 保存当前步骤输出；$<var>.<field> 引用其字段值（如 $result.id）。
+### 4. 断言视角：browse* 动作断言持久化后的可见结果，列表中的 ID 按展示顺序排列。
+### 5. 邀请码仅对有效成员返回；关闭邀请时邀请码为 null，开启或重置邀请码由创建者操作。
+id: CIRCLE-INVITATION
+module: circle
+
+tests:
+  - name: shouldReturnInviteCodeWhenMemberOpensInvitation
+    comment: 圈子成员打开邀请入口时，查看当前邀请码，成功
+    given:
+      user: B
+      circles:
+        - {id: C1, creator: A, name: "旅行圈", inviteCode: "INVITE-C1", inviteEnabled: true, members: [A, B]}
+    steps:
+      - {actor: B, action: browseCircleInvitation, circleId: C1, as: invitation}
+    then:
+      invitation: {success: true, inviteEnabled: true, inviteCode: "INVITE-C1"}
+
+  - name: shouldReturnNullCodeWhenInvitationIsClosed
+    comment: 圈子邀请已关闭时，成员查看邀请码，成功
+    given:
+      user: B
+      circles:
+        - {id: C1, creator: A, name: "旅行圈", inviteCode: "INVITE-C1", inviteEnabled: false, members: [A, B]}
+    steps:
+      - {actor: B, action: browseCircleInvitation, circleId: C1, as: invitation}
+    then:
+      invitation: {success: true, inviteEnabled: false, inviteCode: null}
+
+  - name: shouldCloseInvitationWhenCreatorUpdatesIt
+    comment: 圈子创建者关闭邀请时，成员使用邀请码进入圈子，失败
+    given:
+      user: A
+      circles:
+        - {id: C1, creator: A, name: "旅行圈", inviteCode: "INVITE-C1", inviteEnabled: true, members: [A, B]}
+    steps:
+      - {actor: A, action: updateCircleInvitation, circleId: C1, inviteEnabled: false, as: result}
+      - {actor: B, action: browseCircleInvitation, circleId: C1, as: memberView}
+      - {actor: B, action: previewCircleJoin, inviteCode: "INVITE-C1", as: preview}
+      - {actor: B, action: joinCircle, inviteCode: "INVITE-C1", as: joined}
+    then:
+      result: {success: true, inviteEnabled: false, inviteCode: null}
+      memberView: {success: true, inviteEnabled: false, inviteCode: null}
+      preview: {success: false, error: INVITATION_DISABLED}
+      joined: {success: false, error: INVITATION_DISABLED}
+
+  - name: shouldReopenInvitationAndKeepCodeWhenCreatorUpdatesIt
+    comment: 圈子创建者重新开启邀请时，保留原邀请码，成功
+    given:
+      user: A
+      circles:
+        - {id: C1, creator: A, name: "旅行圈", inviteCode: "INVITE-C1", inviteEnabled: false, members: [A]}
+    steps:
+      - {actor: A, action: updateCircleInvitation, circleId: C1, inviteEnabled: true, as: result}
+      - {actor: B, action: previewCircleJoin, inviteCode: "INVITE-C1", as: preview}
+    then:
+      result: {success: true, inviteEnabled: true, inviteCode: "INVITE-C1"}
+      preview: {success: true, circle: {id: C1}, isMember: false}
+
+  - name: shouldInvalidateOldCodeWhenCreatorResetsInvitation
+    comment: 圈子创建者重置邀请码时，旧邀请码立即失效、新邀请码立即生效
+    given:
+      user: A
+      circles:
+        - {id: C1, creator: A, name: "旅行圈", inviteCode: "INVITE-C1", inviteEnabled: true, members: [A]}
+    steps:
+      - {actor: A, action: browseCircleInvitation, circleId: C1, as: before}
+      - {actor: A, action: resetCircleInvitation, circleId: C1, as: reset}
+      - {actor: B, action: previewCircleJoin, inviteCode: $before.inviteCode, as: oldPreview}
+      - {actor: B, action: previewCircleJoin, inviteCode: $reset.inviteCode, as: newPreview}
+    then:
+      before: {success: true, inviteCode: "INVITE-C1"}
+      reset: {success: true, inviteEnabled: true, inviteCodePresent: true}
+      oldPreview: {success: false, error: CIRCLE_NOT_FOUND}
+      newPreview: {success: true, circle: {id: C1}, isMember: false}
+
+  - name: shouldRejectInvitationViewWhenUserIsNotMember
+    comment: 非成员查看圈子邀请码时，查看当前邀请码，失败
+    given:
+      user: C
+      circles:
+        - {id: C1, creator: A, name: "旅行圈", inviteCode: "INVITE-C1", members: [A, B]}
+    steps:
+      - {actor: C, action: browseCircleInvitation, circleId: C1, as: invitation}
+    then:
+      invitation: {success: false, error: CIRCLE_NOT_FOUND}
+
+  - name: shouldRejectInvitationUpdateWhenUserIsNotCreator
+    comment: 普通成员关闭圈子邀请，失败
+    given:
+      user: B
+      circles:
+        - {id: C1, creator: A, name: "旅行圈", inviteCode: "INVITE-C1", inviteEnabled: true, members: [A, B]}
+    steps:
+      - {actor: B, action: updateCircleInvitation, circleId: C1, inviteEnabled: false, as: result}
+      - {actor: A, action: browseCircleInvitation, circleId: C1, as: invitation}
+    then:
+      result: {success: false, error: FORBIDDEN}
+      invitation: {success: true, inviteEnabled: true, inviteCode: "INVITE-C1"}
+
+  - name: shouldRejectInvitationResetWhenUserIsNotCreator
+    comment: 普通成员重置圈子邀请码，失败
+    given:
+      user: B
+      circles:
+        - {id: C1, creator: A, name: "旅行圈", inviteCode: "INVITE-C1", inviteEnabled: true, members: [A, B]}
+    steps:
+      - {actor: B, action: resetCircleInvitation, circleId: C1, as: result}
+      - {actor: A, action: browseCircleInvitation, circleId: C1, as: invitation}
+    then:
+      result: {success: false, error: FORBIDDEN}
+      invitation: {success: true, inviteCode: "INVITE-C1"}
+
+  - name: shouldRejectInvitationViewWhenUserIsUnauthenticated
+    comment: 用户未登录时，查看圈子邀请码，失败
+    given:
+      user: B
+      authenticated: false
+      circles:
+        - {id: C1, creator: A, name: "旅行圈", inviteCode: "INVITE-C1", members: [A, B]}
+    steps:
+      - {actor: B, action: browseCircleInvitation, circleId: C1, as: result}
+    then:
+      result: {success: false, error: UNAUTHORIZED}

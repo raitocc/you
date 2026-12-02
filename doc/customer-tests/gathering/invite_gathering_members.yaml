@@ -1,0 +1,250 @@
+# G03 邀请加入同行
+## 约定
+### 1. 数据隔离：每条测试用例独立初始化与清理数据，用例间互不影响。
+### 2. 实体标识前缀：
+#### - A, B, C, D：已注册测试用户（未显式声明 authenticated: false 时，默认已登录）。
+#### - G1, G2：同行标识（creator 为创建者，members 为有效成员，inviteCode 为长期邀请码，未声明 status 时默认进行中）。
+#### - M1~M4：瞬间标识（author 为作者，未声明 status 时默认有效）。
+### 3. 变量引用：as: <var> 保存当前步骤输出；$<var>.<field> 引用其字段值（如 $result.id）。
+### 4. 断言视角：browse* 动作断言持久化后的可见结果，列表中的 ID 按展示顺序排列。
+### 5. 面对面邀请使用四位短码，开启后仅在同行创建后 10 分钟内、发起位置 100 米内可被发现和加入；候选按距离升序排列。
+### 6. 同行声明 faceCode 表示已开启面对面邀请；声明 status: ended 时邀请已关闭。
+id: GATHERING-INVITE
+module: gathering
+
+tests:
+  - name: shouldExposeInviteCodeWhenMemberOpensInvitation
+    comment: 同行成员打开邀请入口时，查看长期邀请码，成功
+    given:
+      user: B
+      gatherings:
+        - {id: G1, creator: A, name: "旅行记录", description: "三天的行程", inviteCode: "INVITE-G1", members: [A, B]}
+    steps:
+      - {actor: B, action: browseGatheringDetail, gatheringId: G1, as: detail}
+      - {actor: B, action: previewGatheringJoin, inviteCode: "INVITE-G1", as: preview}
+    then:
+      detail: {success: true, id: G1, inviteCode: "INVITE-G1"}
+      preview: {success: true, id: G1, name: "旅行记录", creator: A, isMember: true}
+
+  - name: shouldOpenFaceToFaceWhenCreatorStartsIt
+    comment: 同行创建者在创建后十分钟内开启面对面邀请时，开启面对面邀请，成功
+    given: {user: A, authenticated: true}
+    steps:
+      - {actor: A, action: createGathering, name: "旅行记录", description: null, as: gathering}
+      - actor: A
+        action: openFaceToFace
+        gatheringId: $gathering.id
+        faceCode: "4821"
+        latitude: 31.2304
+        longitude: 121.4737
+        as: opened
+    then:
+      gathering: {success: true, name: "旅行记录"}
+      opened: {success: true, gatheringId: $gathering.id, faceCode: "4821", expiresAtPresent: true}
+
+  - name: shouldRejectFaceToFaceOpeningWhenInvitationIsAlreadyOpen
+    comment: 同行已开启面对面邀请时，创建者再次开启，失败
+    given:
+      user: A
+      gatherings:
+        - {id: G1, creator: A, name: "旅行记录", faceCode: "4821", members: [A]}
+    steps:
+      - actor: A
+        action: openFaceToFace
+        gatheringId: G1
+        faceCode: "1357"
+        latitude: 31.2304
+        longitude: 121.4737
+        as: result
+    then:
+      result: {success: false, error: FACE_TO_FACE_ALREADY_OPENED}
+
+  - name: shouldRejectFaceToFaceOpeningWhenUserIsNotCreator
+    comment: 同行普通成员开启面对面邀请时，开启面对面邀请，失败
+    given:
+      user: B
+      gatherings: [{id: G1, creator: A, name: "旅行记录", inviteCode: "INVITE-G1", members: [A, B]}]
+    steps:
+      - actor: B
+        action: openFaceToFace
+        gatheringId: G1
+        faceCode: "4821"
+        latitude: 31.2304
+        longitude: 121.4737
+        as: result
+    then:
+      result: {success: false, error: FORBIDDEN}
+
+  - name: shouldRejectFaceToFaceOpeningWhenCreationWindowHasEnded
+    comment: 同行创建已超过十分钟时，创建者开启面对面邀请，失败
+    given:
+      user: A
+      gatherings:
+        - {id: G1, creator: A, name: "旅行记录", createdAt: "2020-01-01T00:00:00Z", members: [A]}
+    steps:
+      - actor: A
+        action: openFaceToFace
+        gatheringId: G1
+        faceCode: "4821"
+        latitude: 31.2304
+        longitude: 121.4737
+        as: result
+    then:
+      result: {success: false, error: FACE_TO_FACE_WINDOW_EXPIRED}
+
+  - name: shouldRejectFaceToFaceOpeningWhenInvitationIsClosed
+    comment: 同行邀请已关闭时，创建者开启面对面邀请，失败
+    given:
+      user: A
+      gatherings: [{id: G1, creator: A, name: "旅行记录", status: ended, members: [A]}]
+    steps:
+      - actor: A
+        action: openFaceToFace
+        gatheringId: G1
+        faceCode: "4821"
+        latitude: 31.2304
+        longitude: 121.4737
+        as: result
+    then:
+      result: {success: false, error: GATHERING_INVITATION_DISABLED}
+
+  - name: shouldListNearbyCandidatesByDistanceWhenFaceCodeMatches
+    comment: 受邀人位于发起位置一百米内且短码匹配时，查找附近同行，成功
+    given: {user: A, authenticated: true}
+    steps:
+      - {actor: A, action: createGathering, name: "同行一", description: null, as: first}
+      - {actor: B, action: createGathering, name: "同行二", description: null, as: second}
+      - actor: A
+        action: openFaceToFace
+        gatheringId: $first.id
+        faceCode: "4821"
+        latitude: 31.2304
+        longitude: 121.4737
+        as: firstOpened
+      - actor: B
+        action: openFaceToFace
+        gatheringId: $second.id
+        faceCode: "4821"
+        latitude: 31.2305
+        longitude: 121.4738
+        as: secondOpened
+      - actor: C
+        action: previewFaceToFace
+        faceCode: "4821"
+        latitude: 31.2304
+        longitude: 121.4737
+        as: candidates
+    then:
+      first: {success: true, name: "同行一"}
+      second: {success: true, name: "同行二"}
+      candidates:
+        success: true
+        itemIds: [$first.id, $second.id]
+        items:
+          - {id: $first.id, isMember: false}
+          - {id: $second.id, isMember: false}
+        maxDistanceMeters: 100
+        expiresAtPresent: true
+
+  - name: shouldMarkJoinedCandidateWhenMemberPreviewsNearbyGatherings
+    comment: 受邀人已通过面对面短码加入候选同行时，查看附近同行候选，成功
+    given: {user: A, authenticated: true}
+    steps:
+      - {actor: A, action: createGathering, name: "旅行记录", description: null, as: gathering}
+      - actor: A
+        action: openFaceToFace
+        gatheringId: $gathering.id
+        faceCode: "4821"
+        latitude: 31.2304
+        longitude: 121.4737
+        as: opened
+      - actor: C
+        action: previewFaceToFace
+        faceCode: "4821"
+        latitude: 31.2304
+        longitude: 121.4737
+        as: before
+      - {actor: C, action: joinFaceToFace, gatheringId: $gathering.id, faceCode: "4821", as: joined}
+      - actor: C
+        action: previewFaceToFace
+        faceCode: "4821"
+        latitude: 31.2304
+        longitude: 121.4737
+        as: after
+    then:
+      before:
+        success: true
+        itemIds: [$gathering.id]
+        items: [{id: $gathering.id, isMember: false}]
+      joined: {success: true, id: $gathering.id, memberCount: 2}
+      after:
+        success: true
+        itemIds: [$gathering.id]
+        items: [{id: $gathering.id, isMember: true}]
+
+  - name: shouldReturnEmptyCandidatesWhenNoNearbyGatheringMatches
+    comment: 附近没有同码同行时，查找附近同行，成功
+    given: {user: A, authenticated: true}
+    steps:
+      - {actor: A, action: createGathering, name: "旅行记录", description: null, as: gathering}
+      - actor: A
+        action: openFaceToFace
+        gatheringId: $gathering.id
+        faceCode: "4821"
+        latitude: 31.2304
+        longitude: 121.4737
+        as: opened
+      - actor: C
+        action: previewFaceToFace
+        faceCode: "9999"
+        latitude: 31.2304
+        longitude: 121.4737
+        as: wrongCode
+      - actor: C
+        action: previewFaceToFace
+        faceCode: "4821"
+        latitude: 31.2404
+        longitude: 121.4737
+        as: farAway
+    then:
+      wrongCode: {success: true, items: []}
+      farAway: {success: true, items: []}
+
+  - name: shouldRejectFaceToFaceJoiningWhenFaceCodeDoesNotMatch
+    comment: 受邀人提交的短码不匹配时，通过面对面短码加入同行，失败
+    given: {user: A, authenticated: true}
+    steps:
+      - {actor: A, action: createGathering, name: "旅行记录", description: null, as: gathering}
+      - actor: A
+        action: openFaceToFace
+        gatheringId: $gathering.id
+        faceCode: "4821"
+        latitude: 31.2304
+        longitude: 121.4737
+        as: opened
+      - {actor: C, action: joinFaceToFace, gatheringId: $gathering.id, faceCode: "0000", as: result}
+      - {actor: A, action: browseGatheringDetail, gatheringId: $gathering.id, as: detail}
+    then:
+      result: {success: false, error: FACE_TO_FACE_INVITATION_UNAVAILABLE}
+      detail: {success: true, memberCount: 1}
+
+  - name: shouldRejectFaceToFaceJoiningWhenInvitationHasExpired
+    comment: 面对面邀请已过期时，受邀人确认加入同行，失败
+    given:
+      user: C
+      gatherings:
+        - {id: G1, creator: A, name: "旅行记录", inviteCode: "INVITE-G1", faceCode: "4821", createdAt: "2020-01-01T00:00:00Z", members: [A]}
+    steps:
+      - {actor: C, action: joinFaceToFace, gatheringId: G1, faceCode: "4821", as: result}
+      - {actor: A, action: browseGatheringDetail, gatheringId: G1, as: detail}
+    then:
+      result: {success: false, error: FACE_TO_FACE_INVITATION_UNAVAILABLE}
+      detail: {success: true, memberCount: 1}
+
+  - name: shouldRejectFaceToFacePreviewWhenUserIsUnauthenticated
+    comment: 用户未登录时，查找附近同行，失败
+    given: {user: C, authenticated: false}
+    steps:
+      - {actor: C, action: previewFaceToFace, faceCode: "4821", latitude: 31.2304, longitude: 121.4737, as: result}
+    then:
+      result: {success: false, error: UNAUTHORIZED}

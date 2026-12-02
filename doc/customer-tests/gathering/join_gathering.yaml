@@ -1,0 +1,111 @@
+# G02 加入同行
+## 约定
+### 1. 数据隔离：每条测试用例独立初始化与清理数据，用例间互不影响。
+### 2. 实体标识前缀：
+#### - A, B, C, D：已注册测试用户（未显式声明 authenticated: false 时，默认已登录）。
+#### - G1, G2：同行标识（creator 为创建者，members 为有效成员，inviteCode 为长期邀请码，未声明 status 时默认进行中）。
+#### - M1~M4：瞬间标识（author 为作者，未声明 status 时默认有效）。
+### 3. 变量引用：as: <var> 保存当前步骤输出；$<var>.<field> 引用其字段值（如 $result.id）。
+### 4. 断言视角：browse* 动作断言持久化后的可见结果，列表中的 ID 按展示顺序排列。
+### 5. 邀请码预览只读取目标信息，确认加入后才建立成员关系；已是有效成员时不重复建立关系。
+id: GATHERING-JOIN
+module: gathering
+
+tests:
+  - name: shouldPreviewTargetWithoutJoiningWhenInviteCodeIsValid
+    comment: 受邀人持有有效邀请码时，查看同行加入预览，成功
+    given:
+      user: B
+      gatherings:
+        - {id: G1, creator: A, name: "旅行记录", description: "三天的行程", inviteCode: "INVITE-G1", members: [A]}
+    steps:
+      - {actor: B, action: previewGatheringJoin, inviteCode: "INVITE-G1", as: preview}
+      - {actor: B, action: browseGatherings, as: list}
+    then:
+      preview: {success: true, id: G1, name: "旅行记录", description: "三天的行程", creator: A, isMember: false}
+      list: {success: true, items: []}
+
+  - name: shouldJoinAndReadHistoricalMomentsWhenInviteCodeIsValid
+    comment: 受邀人通过有效邀请码确认加入时，加入同行并查看历史瞬间，成功
+    given:
+      user: B
+      gatherings:
+        - {id: G1, creator: A, name: "旅行记录", inviteCode: "INVITE-G1", members: [A], momentIds: [M1, M2]}
+      moments:
+        - {id: M1, author: A, content: "第一天", memoryTime: "2026-11-18T10:00:00Z"}
+        - {id: M2, author: A, content: "第二天", memoryTime: "2026-11-19T10:00:00Z"}
+    steps:
+      - {actor: B, action: previewGatheringJoin, inviteCode: "INVITE-G1", as: preview}
+      - {actor: B, action: joinGathering, inviteCode: "INVITE-G1", as: joined}
+      - {actor: B, action: browseGatherings, as: list}
+      - {actor: B, action: browseGatheringMoments, gatheringId: G1, as: moments}
+    then:
+      preview: {success: true, id: G1, isMember: false}
+      joined: {success: true, id: G1, memberCount: 2, momentCount: 2}
+      list: {success: true, itemIds: [G1]}
+      moments: {success: true, itemIds: [M1, M2], hasMore: false, nextCursor: null}
+
+  - name: shouldKeepSingleMembershipWhenExistingMemberJoinsAgain
+    comment: 用户已是同行成员时，通过邀请码重复加入，成功
+    given:
+      user: B
+      gatherings:
+        - {id: G1, creator: A, name: "旅行记录", inviteCode: "INVITE-G1", members: [A, B]}
+    steps:
+      - {actor: B, action: previewGatheringJoin, inviteCode: "INVITE-G1", as: preview}
+      - {actor: B, action: joinGathering, inviteCode: "INVITE-G1", as: joined}
+      - {actor: B, action: browseGatheringMembers, gatheringId: G1, as: members}
+    then:
+      preview: {success: true, id: G1, isMember: true}
+      joined: {success: true, id: G1, memberCount: 2}
+      members: {success: true, userIds: [A, B]}
+
+  - name: shouldRejectPreviewWhenInviteCodeDoesNotExist
+    comment: 邀请码不存在时，查看同行加入预览，失败
+    given: {user: B, authenticated: true}
+    steps:
+      - {actor: B, action: previewGatheringJoin, inviteCode: "INVALID-CODE", as: preview}
+      - {actor: B, action: browseGatherings, as: list}
+    then:
+      preview: {success: false, error: GATHERING_INVITATION_UNAVAILABLE}
+      list: {success: true, items: []}
+
+  - name: shouldRejectJoiningWhenGatheringHasEnded
+    comment: 目标同行已结束时，通过邀请码加入同行，失败
+    given:
+      user: B
+      gatherings:
+        - {id: G1, creator: A, name: "旅行记录", status: ended, inviteCode: "INVITE-G1", members: [A]}
+    steps:
+      - {actor: B, action: previewGatheringJoin, inviteCode: "INVITE-G1", as: preview}
+      - {actor: B, action: joinGathering, inviteCode: "INVITE-G1", as: joined}
+      - {actor: B, action: browseGatherings, as: list}
+    then:
+      preview: {success: false, error: GATHERING_INVITATION_UNAVAILABLE}
+      joined: {success: false, error: GATHERING_INVITATION_UNAVAILABLE}
+      list: {success: true, items: []}
+
+  - name: shouldRejectJoiningWhenGatheringHasBeenDissolved
+    comment: 目标同行已解散时，通过邀请码加入同行，失败
+    given:
+      user: B
+      gatherings:
+        - {id: G1, creator: A, name: "旅行记录", status: dissolved, inviteCode: "INVITE-G1", members: [A]}
+    steps:
+      - {actor: B, action: previewGatheringJoin, inviteCode: "INVITE-G1", as: preview}
+      - {actor: B, action: joinGathering, inviteCode: "INVITE-G1", as: joined}
+    then:
+      preview: {success: false, error: GATHERING_INVITATION_UNAVAILABLE}
+      joined: {success: false, error: GATHERING_INVITATION_UNAVAILABLE}
+
+  - name: shouldRejectJoiningWhenUserIsUnauthenticated
+    comment: 用户未登录时，通过邀请码加入同行，失败
+    given:
+      user: B
+      authenticated: false
+      gatherings:
+        - {id: G1, creator: A, name: "旅行记录", inviteCode: "INVITE-G1", members: [A]}
+    steps:
+      - {actor: B, action: joinGathering, inviteCode: "INVITE-G1", as: result}
+    then:
+      result: {success: false, error: UNAUTHORIZED}

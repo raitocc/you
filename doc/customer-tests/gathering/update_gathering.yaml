@@ -1,0 +1,122 @@
+# G08 编辑同行信息
+## 约定
+### 1. 数据隔离：每条测试用例独立初始化与清理数据，用例间互不影响。
+### 2. 实体标识前缀：
+#### - A, B, C, D：已注册测试用户（未显式声明 authenticated: false 时，默认已登录）。
+#### - G1, G2：同行标识（creator 为创建者，也是当前管理者；members 为有效成员；未声明 status 时默认进行中）。
+#### - M1~M4：瞬间标识（author 为作者，未声明 status 时默认有效）。
+### 3. 变量引用：as: <var> 保存当前步骤输出；$<var>.<field> 引用其字段值（如 $result.id）。
+### 4. 断言视角：browse* 动作断言持久化后的可见结果，列表中的 ID 按展示顺序排列。
+### 5. 编辑为全量保存：名称必填，介绍可显式传 null 清空；只修改基础信息，不改变成员、瞬间和状态。
+id: GATHERING-UPDATE
+module: gathering
+
+tests:
+  - name: shouldSaveBasicInfoWhenCreatorUpdatesCompleteFields
+    comment: 同行管理者修改名称和介绍时，编辑同行信息，成功
+    given:
+      user: A
+      gatherings:
+        - {id: G1, creator: A, name: "旅行记录", description: "旧的介绍", members: [A, B], momentIds: [M1, M2]}
+      moments:
+        - {id: M1, author: A, content: "第一天", memoryTime: "2026-11-18T10:00:00Z"}
+        - {id: M2, author: B, content: "第二天", memoryTime: "2026-11-19T10:00:00Z"}
+    steps:
+      - {actor: A, action: updateGathering, gatheringId: G1, name: "海边旅行", description: "新的介绍", as: result}
+      - {actor: A, action: browseGatheringDetail, gatheringId: G1, as: detail}
+      - {actor: A, action: browseGatherings, as: list}
+    then:
+      result:
+        success: true
+        name: "海边旅行"
+        description: "新的介绍"
+        status: ONGOING
+        memberCount: 2
+        momentCount: 2
+      detail: {success: true, name: "海边旅行", description: "新的介绍", memberCount: 2, momentCount: 2}
+      list: {success: true, items: [{id: G1, name: "海边旅行"}]}
+
+  - name: shouldClearDescriptionWhenCreatorSubmitsNull
+    comment: 同行管理者清空介绍时，编辑同行信息，成功
+    given:
+      user: A
+      gatherings: [{id: G1, creator: A, name: "旅行记录", description: "旧的介绍", members: [A]}]
+    steps:
+      - {actor: A, action: updateGathering, gatheringId: G1, name: "旅行记录", description: null, as: result}
+      - {actor: A, action: browseGatheringDetail, gatheringId: G1, as: detail}
+    then:
+      result: {success: true, name: "旅行记录", description: null}
+      detail: {success: true, description: null, memberCount: 1}
+
+  - name: shouldAllowDuplicateNameWhenManagerRenamesGathering
+    comment: 同行管理者将同行改成与自己另一个同行相同的名称时，编辑同行信息，成功
+    given:
+      user: A
+      gatherings:
+        - {id: G1, creator: A, name: "旅行记录", members: [A]}
+        - {id: G2, creator: A, name: "日常记录", members: [A]}
+    steps:
+      - {actor: A, action: updateGathering, gatheringId: G1, name: "日常记录", description: null, as: result}
+      - {actor: A, action: browseGatheringDetail, gatheringId: G1, as: first}
+      - {actor: A, action: browseGatheringDetail, gatheringId: G2, as: second}
+    then:
+      result: {success: true, name: "日常记录"}
+      first: {success: true, name: "日常记录"}
+      second: {success: true, name: "日常记录"}
+
+  - name: shouldRejectUpdateWhenNameIsBlank
+    comment: 同行名称修改为空白时，编辑同行信息，失败
+    given:
+      user: A
+      gatherings: [{id: G1, creator: A, name: "旅行记录", description: "旧的介绍", members: [A]}]
+    steps:
+      - {actor: A, action: updateGathering, gatheringId: G1, name: "   ", description: "新的介绍", as: result}
+      - {actor: A, action: browseGatheringDetail, gatheringId: G1, as: detail}
+    then:
+      result: {success: false, error: INVALID_ARGUMENT}
+      detail: {success: true, name: "旅行记录", description: "旧的介绍"}
+
+  - name: shouldRejectUpdateWhenReaderIsNotManager
+    comment: 普通成员修改同行信息时，编辑同行信息，失败
+    given:
+      user: B
+      gatherings: [{id: G1, creator: A, name: "旅行记录", description: "旧的介绍", members: [A, B]}]
+    steps:
+      - {actor: B, action: updateGathering, gatheringId: G1, name: "被改名的同行", description: "被改写的介绍", as: result}
+      - {actor: A, action: browseGatheringDetail, gatheringId: G1, as: detail}
+    then:
+      result: {success: false, error: FORBIDDEN}
+      detail: {success: true, name: "旅行记录", description: "旧的介绍"}
+
+  - name: shouldAllowUpdateWhenGatheringHasEnded
+    comment: 同行已结束时，管理者修改同行介绍，成功
+    given:
+      user: A
+      gatherings: [{id: G1, creator: A, name: "旧旅行", status: ended, description: "旧的介绍", members: [A]}]
+    steps:
+      - {actor: A, action: updateGathering, gatheringId: G1, name: "旧旅行", description: "补充说明", as: result}
+      - {actor: A, action: browseGatheringDetail, gatheringId: G1, as: detail}
+    then:
+      result: {success: true, description: "补充说明", status: ENDED}
+      detail: {success: true, description: "补充说明", status: ENDED}
+
+  - name: shouldRejectUpdateWhenGatheringIsDissolved
+    comment: 同行已被解散时，管理者修改同行信息，失败
+    given:
+      user: A
+      gatherings: [{id: G1, creator: A, name: "已解散同行", status: dissolved, members: [A]}]
+    steps:
+      - {actor: A, action: updateGathering, gatheringId: G1, name: "尝试恢复", description: "新的介绍", as: result}
+    then:
+      result: {success: false, error: GATHERING_NOT_FOUND}
+
+  - name: shouldRejectUpdateWhenUserIsUnauthenticated
+    comment: 用户未登录时，修改自己的同行信息，失败
+    given:
+      user: A
+      authenticated: false
+      gatherings: [{id: G1, creator: A, name: "旅行记录", members: [A]}]
+    steps:
+      - {actor: A, action: updateGathering, gatheringId: G1, name: "海边旅行", description: "新的介绍", as: result}
+    then:
+      result: {success: false, error: UNAUTHORIZED}

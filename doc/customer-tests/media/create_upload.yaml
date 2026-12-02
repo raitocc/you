@@ -1,0 +1,90 @@
+# MEDIA-01 申请图片上传地址
+## 约定
+### 1. 数据隔离：每条测试用例独立初始化与清理数据，用例间互不影响。
+### 2. 实体标识前缀：
+#### - A, B, C, D：已注册测试用户（未显式声明 authenticated: false 时，默认已登录）。
+#### - IMG1~IMG3：已登记的图片资源标识（readyImages 为已登记有效图片，failedImages 为上传失败或类型不合法的图片）。
+### 3. 变量引用：as: <var> 保存当前步骤输出；$<var>.<field> 引用其字段值（如 $upload.fileId）。
+### 4. 断言视角：browse* 动作断言持久化后的可见结果，列表中的 ID 按展示顺序排列。
+### 5. 文件归属由当前登录用户确定；申请成功只生成文件 ID 和有效期为 10 分钟的预签名 PUT 地址，不写 media_file。
+id: MEDIA-CREATE-UPLOAD
+module: media
+
+tests:
+  - name: shouldCreateJpegUploadUrlWhenRequestIsValid
+    comment: 已登录用户提交有效的 JPEG 图片信息时，申请图片上传地址，成功
+    given: {user: A, authenticated: true}
+    steps:
+      - {actor: A, action: createUpload, byteSize: 204800, mimeType: "image/jpeg", as: upload}
+    then:
+      upload:
+        success: true
+        fileIdPresent: true
+        idVersion: 7
+        urlPresent: true
+        uploadUrlExpiresInSeconds: 600
+
+  - name: shouldCreateUploadUrlWhenImageTypeIsSupported
+    comment: 已登录用户分别提交 PNG、JPEG 和 WebP 图片信息时，申请图片上传地址，成功
+    given: {user: A, authenticated: true}
+    steps:
+      - {actor: A, action: createUpload, byteSize: 1024, mimeType: "image/png", as: png}
+      - {actor: A, action: createUpload, byteSize: 1024, mimeType: "image/jpeg", as: jpeg}
+      - {actor: A, action: createUpload, byteSize: 1024, mimeType: "image/webp", as: webp}
+    then:
+      png: {success: true, fileIdPresent: true, urlPresent: true}
+      jpeg: {success: true, fileIdPresent: true, urlPresent: true}
+      webp: {success: true, fileIdPresent: true, urlPresent: true}
+      distinctFileIds: [$png.fileId, $jpeg.fileId, $webp.fileId]
+
+  - name: shouldAcceptUploadSizeWhenItReachesMaximum
+    comment: 图片大小恰好为十兆字节时，申请图片上传地址，成功
+    given: {user: A, authenticated: true}
+    steps:
+      - {actor: A, action: createUpload, byteSize: 10485760, mimeType: "image/png", as: upload}
+    then:
+      upload: {success: true, fileIdPresent: true, urlPresent: true}
+
+  - name: shouldRejectUploadRequestWhenByteSizeIsOutOfRange
+    comment: 图片大小为零或超过十兆字节时，申请图片上传地址，失败
+    given: {user: A, authenticated: true}
+    steps:
+      - {actor: A, action: createUpload, byteSize: 0, mimeType: "image/png", as: zero}
+      - {actor: A, action: createUpload, byteSize: 10485761, mimeType: "image/png", as: tooLarge}
+    then:
+      zero: {success: false, error: INVALID_ARGUMENT}
+      tooLarge: {success: false, error: INVALID_ARGUMENT}
+
+  - name: shouldRejectUploadRequestWhenRequiredFieldIsMissing
+    comment: 图片大小或图片类型缺失时，申请图片上传地址，失败
+    given: {user: A, authenticated: true}
+    steps:
+      - {actor: A, action: createUpload, mimeType: "image/png", as: missingSize}
+      - {actor: A, action: createUpload, byteSize: 1024, as: missingType}
+    then:
+      missingSize: {success: false, error: INVALID_ARGUMENT}
+      missingType: {success: false, error: INVALID_ARGUMENT}
+
+  - name: shouldRejectUploadRequestWhenMimeTypeIsUnsupported
+    comment: 提交不支持的图片类型时，申请图片上传地址，失败
+    given: {user: A, authenticated: true}
+    steps:
+      - {actor: A, action: createUpload, byteSize: 1024, mimeType: "image/gif", as: result}
+    then:
+      result: {success: false, error: INVALID_REQUEST_BODY}
+
+  - name: shouldRejectUploadRequestWhenBodyIsMalformed
+    comment: 请求体不是合法 JSON 时，申请图片上传地址，失败
+    given: {user: A, authenticated: true}
+    steps:
+      - {actor: A, action: createUpload, body: "not-json", as: result}
+    then:
+      result: {success: false, error: INVALID_REQUEST_BODY}
+
+  - name: shouldRejectUploadRequestWhenUserIsUnauthenticated
+    comment: 用户未登录时，申请图片上传地址，失败
+    given: {user: A, authenticated: false}
+    steps:
+      - {actor: A, action: createUpload, byteSize: 1024, mimeType: "image/png", as: result}
+    then:
+      result: {success: false, error: UNAUTHORIZED}

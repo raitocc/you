@@ -1,0 +1,97 @@
+# C01 新建圈子
+## 约定
+### 1. 数据隔离：每条测试用例独立初始化与清理数据，用例间互不影响。
+### 2. 实体标识前缀：
+#### - A, B, C, D：已注册测试用户（未显式声明 authenticated: false 时，默认已登录）。
+#### - C1, C2：圈子标识（creator 为创建者，members 为有效成员，未声明 status 时默认正常）。
+#### - IMG1~IMG3：图片资源标识（readyImages 为已就绪图片，failedImages 为上传失败的附件）。
+### 3. 变量引用：as: <var> 保存当前步骤输出；$<var>.<field> 引用其字段值（如 $result.id）。
+### 4. 断言视角：browse* 动作断言持久化后的可见结果，列表中的 ID 按展示顺序排列。
+### 5. createCircle 使用显式圈子 ID 提交；创建成功后创建者自动成为唯一有效成员和初始管理者，圈子初始没有分享内容。
+id: CIRCLE-CREATE
+module: circle
+
+tests:
+  - name: shouldCreateCircleWhenNameIsValid
+    comment: 用户已登录并填写有效名称时，新建圈子，成功
+    given: {user: A, authenticated: true}
+    steps:
+      - {actor: A, action: createCircle, id: C1, name: "  旅行圈  ", description: null, avatar: null, as: created}
+      - {actor: A, action: browseCircles, as: list}
+      - {actor: A, action: browseCircleDetail, circleId: C1, as: detail}
+      - {actor: A, action: browseCircleShares, circleId: C1, as: shares}
+    then:
+      created: {success: true, id: C1, name: "旅行圈"}
+      list: {success: true, itemIds: [C1], items: [{id: C1, name: "旅行圈"}]}
+      detail:
+        success: true
+        id: C1
+        name: "旅行圈"
+        description: null
+        creator: A
+        memberCount: 1
+        isCreator: true
+        inviteEnabled: true
+        avatar: null
+        avatarUrlPresent: true
+        members: [{user: A, isCreator: true}]
+      shares: {success: true, items: []}
+
+  - name: shouldKeepAvatarWhenCreatorUploadsReadyImage
+    comment: 用户选择本人已就绪图片作为头像时，新建圈子，成功
+    given:
+      user: A
+      authenticated: true
+      readyImages: [IMG1]
+    steps:
+      - {actor: A, action: createCircle, id: C1, name: "旅行圈", description: "三天的行程", avatar: IMG1, as: created}
+      - {actor: A, action: browseCircleDetail, circleId: C1, as: detail}
+    then:
+      created: {success: true, name: "旅行圈"}
+      detail: {success: true, name: "旅行圈", description: "三天的行程", avatar: IMG1, avatarUrlPresent: true}
+
+  - name: shouldAllowDuplicateNameWhenUserCreatesAnotherCircle
+    comment: 用户已有同名圈子时，新建同名圈子，成功
+    given:
+      user: A
+      authenticated: true
+      circles: [{id: C1, creator: A, name: "旅行圈", members: [A]}]
+    steps:
+      - {actor: A, action: createCircle, id: C2, name: "旅行圈", description: null, avatar: null, as: created}
+      - {actor: A, action: browseCircleDetail, circleId: C1, as: existing}
+      - {actor: A, action: browseCircleDetail, circleId: C2, as: createdDetail}
+    then:
+      created: {success: true, id: C2, name: "旅行圈"}
+      existing: {success: true, name: "旅行圈", memberCount: 1}
+      createdDetail: {success: true, name: "旅行圈", memberCount: 1, isCreator: true}
+
+  - name: shouldRejectCreationWhenNameIsBlank
+    comment: 圈子名称为空白时，新建圈子，失败
+    given: {user: A, authenticated: true}
+    steps:
+      - {actor: A, action: createCircle, id: C1, name: "   ", description: null, avatar: null, as: created}
+      - {actor: A, action: browseCircles, as: list}
+    then:
+      created: {success: false, error: INVALID_ARGUMENT}
+      list: {success: true, items: []}
+
+  - name: shouldRejectCreationWhenAvatarIsUnusable
+    comment: 头像图片上传失败时，新建圈子，失败
+    given:
+      user: A
+      authenticated: true
+      failedImages: [IMG2]
+    steps:
+      - {actor: A, action: createCircle, id: C1, name: "旅行圈", description: null, avatar: IMG2, as: created}
+      - {actor: A, action: browseCircles, as: list}
+    then:
+      created: {success: false, error: FILE_NOT_USABLE}
+      list: {success: true, items: []}
+
+  - name: shouldRejectCreationWhenUserIsUnauthenticated
+    comment: 用户未登录时，新建圈子，失败
+    given: {user: A, authenticated: false}
+    steps:
+      - {actor: A, action: createCircle, id: C1, name: "旅行圈", description: null, avatar: null, as: created}
+    then:
+      created: {success: false, error: UNAUTHORIZED}

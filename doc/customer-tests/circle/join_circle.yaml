@@ -1,0 +1,143 @@
+# C02 加入圈子
+## 约定
+### 1. 数据隔离：每条测试用例独立初始化与清理数据，用例间互不影响。
+### 2. 实体标识前缀：
+#### - A, B, C, D：已注册测试用户（未显式声明 authenticated: false 时，默认已登录）。
+#### - C1, C2：圈子标识（creator 为创建者，members 为有效成员，leftMembers 为主动退出成员，restrictedMembers 为被移除且受限成员，inviteCode 为长期邀请码，未声明 status 时默认正常）。
+#### - M1~M4：瞬间标识（author 为作者，未声明 status 时默认有效）。
+#### - S1, S2：圈子分享标识（objectType 为 moment/album，objectId 为原内容，sharer 为分享者，source 为目标圈子，status: revoked 表示已撤回）。
+### 3. 变量引用：as: <var> 保存当前步骤输出；$<var>.<field> 引用其字段值（如 $result.id）。
+### 4. 断言视角：browse* 动作断言持久化后的可见结果，列表中的 ID 按展示顺序排列。
+### 5. 邀请码预览只读取目标信息，确认加入后才建立成员关系；被移除用户须先解除加入限制。
+id: CIRCLE-JOIN
+module: circle
+
+tests:
+  - name: shouldPreviewTargetWithoutJoiningWhenInviteCodeIsValid
+    comment: 受邀人持有有效邀请码时，查看圈子加入预览，成功
+    given:
+      user: B
+      circles:
+        - {id: C1, creator: A, name: "旅行圈", description: "三天的行程", inviteCode: "INVITE-C1", members: [A]}
+    steps:
+      - {actor: B, action: previewCircleJoin, inviteCode: "INVITE-C1", as: preview}
+      - {actor: B, action: browseCircles, as: list}
+    then:
+      preview:
+        success: true
+        circle: {id: C1, name: "旅行圈", description: "三天的行程", creator: A}
+        isMember: false
+      list: {success: true, items: []}
+
+  - name: shouldJoinAndReadCircleSharesWhenInviteCodeIsValid
+    comment: 受邀人通过有效邀请码确认加入时，加入圈子并查看圈内分享，成功
+    given:
+      user: B
+      circles:
+        - {id: C1, creator: A, name: "旅行圈", inviteCode: "INVITE-C1", members: [A]}
+      moments: [{id: M1, author: A, content: "一起看展", memoryTime: "2026-11-18T10:00:00Z"}]
+      shares:
+        - {id: S1, objectType: moment, objectId: M1, sharer: A, source: C1, sharedAt: "2026-11-20T10:00:00Z"}
+    steps:
+      - {actor: B, action: previewCircleJoin, inviteCode: "INVITE-C1", as: preview}
+      - {actor: B, action: joinCircle, inviteCode: "INVITE-C1", as: joined}
+      - {actor: B, action: browseCircles, as: list}
+      - {actor: B, action: browseCircleShares, circleId: C1, as: shares}
+    then:
+      preview: {success: true, circle: {id: C1}, isMember: false}
+      joined: {success: true}
+      list: {success: true, itemIds: [C1]}
+      shares: {success: true, shareIds: [S1], momentIds: [M1]}
+
+  - name: shouldKeepSingleMembershipWhenExistingMemberJoinsAgain
+    comment: 用户已是圈子成员时，通过邀请码重复加入，成功
+    given:
+      user: B
+      circles:
+        - {id: C1, creator: A, name: "旅行圈", inviteCode: "INVITE-C1", members: [A, B]}
+    steps:
+      - {actor: B, action: previewCircleJoin, inviteCode: "INVITE-C1", as: preview}
+      - {actor: B, action: joinCircle, inviteCode: "INVITE-C1", as: joined}
+      - {actor: B, action: browseCircleDetail, circleId: C1, as: detail}
+    then:
+      preview: {success: true, circle: {id: C1}, isMember: true}
+      joined: {success: true}
+      detail: {success: true, memberCount: 2, isCreator: false}
+
+  - name: shouldRejectPreviewWhenInviteCodeDoesNotExist
+    comment: 邀请码不存在时，查看圈子加入预览，失败
+    given: {user: B, authenticated: true}
+    steps:
+      - {actor: B, action: previewCircleJoin, inviteCode: "INVALID-CODE", as: preview}
+      - {actor: B, action: browseCircles, as: list}
+    then:
+      preview: {success: false, error: CIRCLE_NOT_FOUND}
+      list: {success: true, items: []}
+
+  - name: shouldRejectJoiningWhenInvitationIsClosed
+    comment: 目标圈子邀请已关闭时，通过邀请码加入圈子，失败
+    given:
+      user: B
+      circles:
+        - {id: C1, creator: A, name: "旅行圈", inviteCode: "INVITE-C1", inviteEnabled: false, members: [A]}
+    steps:
+      - {actor: B, action: previewCircleJoin, inviteCode: "INVITE-C1", as: preview}
+      - {actor: B, action: joinCircle, inviteCode: "INVITE-C1", as: joined}
+    then:
+      preview: {success: false, error: INVITATION_DISABLED}
+      joined: {success: false, error: INVITATION_DISABLED}
+
+  - name: shouldRejectJoiningWhenCircleHasBeenDissolved
+    comment: 目标圈子已解散时，通过邀请码加入圈子，失败
+    given:
+      user: B
+      circles:
+        - {id: C1, creator: A, name: "旅行圈", status: dissolved, inviteCode: "INVITE-C1", members: [A]}
+    steps:
+      - {actor: B, action: previewCircleJoin, inviteCode: "INVITE-C1", as: preview}
+      - {actor: B, action: joinCircle, inviteCode: "INVITE-C1", as: joined}
+    then:
+      preview: {success: false, error: CIRCLE_NOT_FOUND}
+      joined: {success: false, error: CIRCLE_NOT_FOUND}
+
+  - name: shouldRejectJoiningWhenUserIsRestricted
+    comment: 用户被管理者移除并限制加入时，通过邀请码重新加入圈子，失败
+    given:
+      user: B
+      circles:
+        - {id: C1, creator: A, name: "旅行圈", inviteCode: "INVITE-C1", members: [A], restrictedMembers: [B]}
+    steps:
+      - {actor: B, action: previewCircleJoin, inviteCode: "INVITE-C1", as: preview}
+      - {actor: B, action: joinCircle, inviteCode: "INVITE-C1", as: joined}
+      - {actor: B, action: browseCircles, as: list}
+    then:
+      preview: {success: false, error: JOIN_RESTRICTED}
+      joined: {success: false, error: JOIN_RESTRICTED}
+      list: {success: true, items: []}
+
+  - name: shouldRestoreMembershipWhenLeftUserJoinsAgain
+    comment: 用户主动退出圈子后再次通过邀请码加入时，恢复成员关系，成功
+    given:
+      user: B
+      circles:
+        - {id: C1, creator: A, name: "旅行圈", inviteCode: "INVITE-C1", members: [A], leftMembers: [B]}
+    steps:
+      - {actor: B, action: previewCircleJoin, inviteCode: "INVITE-C1", as: preview}
+      - {actor: B, action: joinCircle, inviteCode: "INVITE-C1", as: joined}
+      - {actor: B, action: browseCircleDetail, circleId: C1, as: detail}
+    then:
+      preview: {success: true, circle: {id: C1}, isMember: false}
+      joined: {success: true}
+      detail: {success: true, memberCount: 2, isCreator: false}
+
+  - name: shouldRejectJoiningWhenUserIsUnauthenticated
+    comment: 用户未登录时，通过邀请码加入圈子，失败
+    given:
+      user: B
+      authenticated: false
+      circles:
+        - {id: C1, creator: A, name: "旅行圈", inviteCode: "INVITE-C1", members: [A]}
+    steps:
+      - {actor: B, action: joinCircle, inviteCode: "INVITE-C1", as: joined}
+    then:
+      joined: {success: false, error: UNAUTHORIZED}

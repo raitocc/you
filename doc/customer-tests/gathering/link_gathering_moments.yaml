@@ -1,0 +1,141 @@
+# G06 关联瞬间到同行
+## 约定
+### 1. 数据隔离：每条测试用例独立初始化与清理数据，用例间互不影响。
+### 2. 实体标识前缀：
+#### - A, B, C, D：已注册测试用户（未显式声明 authenticated: false 时，默认已登录）。
+#### - G1, G2：同行标识（creator 为创建者，members 为有效成员，momentIds 为已关联瞬间，未声明 status 时默认进行中）。
+#### - M1~M4：瞬间标识（author 为作者，未声明 status 时默认有效）。
+### 3. 变量引用：as: <var> 保存当前步骤输出；$<var>.<field> 引用其字段值（如 $result.id）。
+### 4. 断言视角：browse* 动作断言持久化后的可见结果，列表中的 ID 按展示顺序排列。
+### 5. 关联只建立瞬间与同行的归属，不复制瞬间；一个瞬间最多关联一个同行，已关联其他同行时不建立新关联。
+### 6. 批量关联要么全部成功，要么不建立任何关联。
+id: GATHERING-LINK-MOMENTS
+module: gathering
+
+tests:
+  - name: shouldLinkOwnMomentsWhenMemberAddsThemToGathering
+    comment: 同行成员选择本人有效瞬间加入同行时，关联瞬间到同行，成功
+    given:
+      user: A
+      gatherings: [{id: G1, creator: A, name: "旅行记录", members: [A, B], momentIds: []}]
+      moments:
+        - {id: M1, author: A, content: "第一天", memoryTime: "2026-11-18T10:00:00Z"}
+        - {id: M2, author: A, content: "第二天", memoryTime: "2026-11-19T10:00:00Z"}
+    steps:
+      - {actor: A, action: addGatheringMoments, gatheringId: G1, momentIds: [M1, M2], as: result}
+      - {actor: A, action: browseGatheringDetail, gatheringId: G1, as: detail}
+      - {actor: A, action: browseGatheringMoments, gatheringId: G1, as: moments}
+      - {actor: A, action: browseGatherings, as: list}
+    then:
+      result: {success: true}
+      detail: {success: true, memberCount: 2, momentCount: 2}
+      moments: {success: true, itemIds: [M1, M2], hasMore: false, nextCursor: null}
+      list: {success: true, items: [{id: G1, momentCount: 2}]}
+
+  - name: shouldKeepSingleReferenceWhenAddingExistingAndRepeatedMoments
+    comment: 加入已关联当前同行和重复提交的瞬间时，关联瞬间到同行，成功
+    given:
+      user: A
+      gatherings: [{id: G1, creator: A, name: "旅行记录", members: [A], momentIds: [M1]}]
+      moments:
+        - {id: M1, author: A, content: "第一天", memoryTime: "2026-11-18T10:00:00Z"}
+        - {id: M2, author: A, content: "第二天", memoryTime: "2026-11-19T10:00:00Z"}
+    steps:
+      - {actor: A, action: addGatheringMoments, gatheringId: G1, momentIds: [M2, M2, M1], as: result}
+      - {actor: A, action: browseGatheringDetail, gatheringId: G1, as: detail}
+      - {actor: A, action: browseGatheringMoments, gatheringId: G1, as: moments}
+    then:
+      result: {success: true}
+      detail: {momentCount: 2}
+      moments: {itemIds: [M1, M2]}
+
+  - name: shouldRejectWholeAdditionWhenAnyMomentIsNotOwned
+    comment: 批量关联的瞬间中包含非本人发布的瞬间时，关联瞬间到同行，失败
+    given:
+      user: A
+      gatherings: [{id: G1, creator: A, name: "旅行记录", members: [A, B], momentIds: []}]
+      moments:
+        - {id: M1, author: A, content: "本人的记录", memoryTime: "2026-11-18T10:00:00Z"}
+        - {id: M2, author: B, content: "他人的记录", memoryTime: "2026-11-19T10:00:00Z"}
+    steps:
+      - {actor: A, action: addGatheringMoments, gatheringId: G1, momentIds: [M1, M2], as: result}
+      - {actor: A, action: browseGatheringDetail, gatheringId: G1, as: detail}
+      - {actor: A, action: browseGatheringMoments, gatheringId: G1, as: moments}
+    then:
+      result: {success: false, error: INVALID_ARGUMENT}
+      detail: {momentCount: 0}
+      moments: {success: true, items: []}
+
+  - name: shouldRejectWholeAdditionWhenAnyMomentIsDeleted
+    comment: 批量关联的瞬间中包含已删除的瞬间时，关联瞬间到同行，失败
+    given:
+      user: A
+      gatherings: [{id: G1, creator: A, name: "旅行记录", members: [A], momentIds: []}]
+      moments:
+        - {id: M1, author: A, content: "仍然有效", memoryTime: "2026-11-18T10:00:00Z"}
+        - {id: M2, author: A, content: "已删除的记录", status: deleted, memoryTime: "2026-11-19T10:00:00Z"}
+    steps:
+      - {actor: A, action: addGatheringMoments, gatheringId: G1, momentIds: [M1, M2], as: result}
+      - {actor: A, action: browseGatheringMoments, gatheringId: G1, as: moments}
+    then:
+      result: {success: false, error: INVALID_ARGUMENT}
+      moments: {success: true, items: []}
+
+  - name: shouldRejectAddingMomentsWhenGatheringHasEnded
+    comment: 同行已结束时，成员关联瞬间到该同行，失败
+    given:
+      user: A
+      gatherings: [{id: G1, creator: A, name: "旧旅行", status: ended, members: [A], momentIds: []}]
+      moments: [{id: M1, author: A, content: "迟到的记录", memoryTime: "2026-11-18T10:00:00Z"}]
+    steps:
+      - {actor: A, action: addGatheringMoments, gatheringId: G1, momentIds: [M1], as: result}
+      - {actor: A, action: browseGatheringMoments, gatheringId: G1, as: moments}
+    then:
+      result: {success: false, error: GATHERING_ENDED}
+      moments: {success: true, items: []}
+
+  - name: shouldRejectAddingMomentsWhenUserIsNotMember
+    comment: 用户不是同行成员时，将自己的瞬间关联到该同行，失败
+    given:
+      user: B
+      gatherings: [{id: G1, creator: A, name: "旅行记录", members: [A], momentIds: []}]
+      moments: [{id: M1, author: B, content: "自己的记录", memoryTime: "2026-11-18T10:00:00Z"}]
+    steps:
+      - {actor: B, action: addGatheringMoments, gatheringId: G1, momentIds: [M1], as: result}
+      - {actor: A, action: browseGatheringMoments, gatheringId: G1, as: moments}
+    then:
+      result: {success: false, error: FORBIDDEN}
+      moments: {success: true, items: []}
+
+  - name: shouldRejectAddingMomentsWhenGatheringIsDissolved
+    comment: 同行已被解散时，成员将自己的瞬间关联到该同行，失败
+    given:
+      user: A
+      gatherings: [{id: G1, creator: A, name: "已解散同行", status: dissolved, members: [A], momentIds: []}]
+      moments: [{id: M1, author: A, content: "旅行照片", memoryTime: "2026-11-18T10:00:00Z"}]
+    steps:
+      - {actor: A, action: addGatheringMoments, gatheringId: G1, momentIds: [M1], as: result}
+    then:
+      result: {success: false, error: GATHERING_NOT_FOUND}
+
+  - name: shouldRejectAddingMomentsWhenSelectionIsEmpty
+    comment: 未选择任何瞬间时，成员关联瞬间到同行，失败
+    given:
+      user: A
+      gatherings: [{id: G1, creator: A, name: "旅行记录", members: [A], momentIds: []}]
+    steps:
+      - {actor: A, action: addGatheringMoments, gatheringId: G1, momentIds: [], as: result}
+    then:
+      result: {success: false, error: INVALID_ARGUMENT}
+
+  - name: shouldRejectAddingMomentsWhenUserIsUnauthenticated
+    comment: 用户未登录时，将自己的瞬间关联到同行，失败
+    given:
+      user: A
+      authenticated: false
+      gatherings: [{id: G1, creator: A, name: "旅行记录", members: [A], momentIds: []}]
+      moments: [{id: M1, author: A, content: "旅行照片"}]
+    steps:
+      - {actor: A, action: addGatheringMoments, gatheringId: G1, momentIds: [M1], as: result}
+    then:
+      result: {success: false, error: UNAUTHORIZED}
