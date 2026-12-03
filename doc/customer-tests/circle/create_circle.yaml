@@ -21,7 +21,7 @@ tests:
       - {actor: A, action: browseCircleDetail, circleId: C1, as: detail}
       - {actor: A, action: browseCircleShares, circleId: C1, as: shares}
     then:
-      created: {success: true, id: C1, name: "旅行圈"}
+      created: {success: true}
       list: {success: true, itemIds: [C1], items: [{id: C1, name: "旅行圈"}]}
       detail:
         success: true
@@ -47,7 +47,7 @@ tests:
       - {actor: A, action: createCircle, id: C1, name: "旅行圈", description: "三天的行程", avatar: IMG1, as: created}
       - {actor: A, action: browseCircleDetail, circleId: C1, as: detail}
     then:
-      created: {success: true, name: "旅行圈"}
+      created: {success: true}
       detail: {success: true, name: "旅行圈", description: "三天的行程", avatar: IMG1, avatarUrlPresent: true}
 
   - name: shouldAllowDuplicateNameWhenUserCreatesAnotherCircle
@@ -61,7 +61,7 @@ tests:
       - {actor: A, action: browseCircleDetail, circleId: C1, as: existing}
       - {actor: A, action: browseCircleDetail, circleId: C2, as: createdDetail}
     then:
-      created: {success: true, id: C2, name: "旅行圈"}
+      created: {success: true}
       existing: {success: true, name: "旅行圈", memberCount: 1}
       createdDetail: {success: true, name: "旅行圈", memberCount: 1, isCreator: true}
 

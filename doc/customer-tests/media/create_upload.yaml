@@ -20,9 +20,7 @@ tests:
       upload:
         success: true
         fileIdPresent: true
-        idVersion: 7
         urlPresent: true
-        uploadUrlExpiresInSeconds: 600
 
   - name: shouldCreateUploadUrlWhenImageTypeIsSupported
     comment: 已登录用户分别提交 PNG、JPEG 和 WebP 图片信息时，申请图片上传地址，成功

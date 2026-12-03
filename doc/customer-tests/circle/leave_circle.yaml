@@ -53,8 +53,8 @@ tests:
       result: {success: false, error: CREATOR_CANNOT_LEAVE}
       detail: {success: true, memberCount: 2}
 
-  - name: shouldKeepStateWhenMemberRetriesLeaving
-    comment: 圈子成员已退出后再次选择退出时，退出圈子，成功
+  - name: shouldRejectLeavingWhenMemberHasAlreadyLeft
+    comment: 圈子成员已退出后再次选择退出时，退出圈子，失败
     given:
       user: B
       circles: [{id: C1, creator: A, name: "旅行圈", members: [A, B]}]
@@ -64,7 +64,7 @@ tests:
       - {actor: A, action: browseCircleDetail, circleId: C1, as: detail}
     then:
       first: {success: true}
-      retry: {success: true}
+      retry: {success: false, error: CIRCLE_NOT_FOUND}
       detail: {success: true, memberCount: 1}
 
   - name: shouldRejectLeavingWhenUserIsNotMember

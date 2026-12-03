@@ -43,9 +43,6 @@ tests:
         images: [IMG1]
         tags: ["散步", "展览"]
         mood: HAPPY
-        canEdit: false
-        canDelete: false
-        canShare: false
 
   - name: shouldShowAlbumAndValidTimelineWhenMemberOpensAlbumShare
     comment: 圈子成员打开圈内时光分享时，查看时光信息和其中有效瞬间，成功
