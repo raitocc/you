@@ -9,6 +9,7 @@
 ### 3. 变量引用：as: <var> 保存当前步骤输出；$<var>.<field> 引用其字段值（如 $result.id）。
 ### 4. 断言视角：browse* 动作断言持久化后的可见结果，列表中的 ID 按展示顺序排列。
 ### 5. 相同创建时间下，AL 标识的数字后缀表示时光 ID 的相对大小。
+### 6. 列表卡片只返回封面签名地址 coverUrl，不返回封面文件 ID；coverUrl 使用对应图片标识表示，断言该地址包含图片 ID。
 id: ALBUM-BROWSE
 module: album
 
@@ -44,7 +45,7 @@ tests:
       list:
         success: true
         items:
-          - {id: AL1, name: "海边旅行", cover: IMG1, momentCount: 2, organizeMode: manual}
+          - {id: AL1, name: "海边旅行", coverUrl: IMG1, momentCount: 2, organizeMode: manual}
 
   - name: shouldContinueByCreationOrderWhenCreationTimesAreEqual
     comment: 创建时间相同的多个时光跨页浏览时，按游标继续浏览本人时光列表，成功

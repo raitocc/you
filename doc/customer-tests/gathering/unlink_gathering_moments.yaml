@@ -7,7 +7,7 @@
 #### - M1~M4：瞬间标识（author 为作者，未声明 status 时默认有效）。
 ### 3. 变量引用：as: <var> 保存当前步骤输出；$<var>.<field> 引用其字段值（如 $result.id）。
 ### 4. 断言视角：browse* 动作断言持久化后的可见结果，列表中的 ID 按展示顺序排列。
-### 5. 移出只解除瞬间与当前同行的关联，原瞬间保留，其他同行或时光的关联不受影响；作者可移出本人瞬间，管理者可移出当前同行内任意瞬间。
+### 5. 移出只解除瞬间与当前同行的关联，原瞬间保留，其他同行或时光的关联不受影响；只有瞬间作者可以移出本人瞬间，同行管理者也不能移出他人瞬间。
 id: GATHERING-UNLINK-MOMENTS
 module: gathering
 
@@ -31,8 +31,8 @@ tests:
       moments: {success: true, itemIds: [M2]}
       yours: {success: true, itemIds: [M2, M1]}
 
-  - name: shouldRemoveAnyMomentWhenManagerAdjustsContent
-    comment: 同行管理者移出其他成员关联的瞬间时，取消瞬间关联，成功
+  - name: shouldRejectRemovalWhenManagerRemovesAnotherAuthorsMoment
+    comment: 同行管理者移出其他成员关联的瞬间时，取消瞬间关联，失败
     given:
       user: A
       gatherings: [{id: G1, creator: A, name: "旅行记录", members: [A, B], momentIds: [M1, M2]}]
@@ -44,8 +44,8 @@ tests:
       - {actor: A, action: browseGatheringMoments, gatheringId: G1, as: moments}
       - {actor: B, action: browseYours, as: authorMoments}
     then:
-      result: {success: true}
-      moments: {success: true, itemIds: [M1]}
+      result: {success: false, error: INVALID_ARGUMENT}
+      moments: {success: true, itemIds: [M1, M2]}
       authorMoments: {success: true, itemIds: [M2]}
 
   - name: shouldKeepStateWhenAuthorRetriesRemoval
@@ -99,7 +99,7 @@ tests:
       - {actor: B, action: removeGatheringMoments, gatheringId: G1, momentIds: [M1], as: result}
       - {actor: A, action: browseGatheringMoments, gatheringId: G1, as: moments}
     then:
-      result: {success: false, error: FORBIDDEN}
+      result: {success: false, error: INVALID_ARGUMENT}
       moments: {success: true, itemIds: [M1]}
 
   - name: shouldRejectRemovalWhenGatheringIsDissolved

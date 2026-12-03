@@ -8,7 +8,8 @@
 #### - AL1, AL2：时光标识（owner 为所有者，未声明 status 时默认有效）。
 ### 3. 变量引用：as: <var> 保存当前步骤输出；$<var>.<field> 引用其字段值（如 $result.id）。
 ### 4. 断言视角：browse* 动作断言持久化后的可见结果，列表中的 ID 按展示顺序排列。
-### 5. updateAlbum 为全量修改：名称必填，介绍和封面显式传 null 表示清空，不修改时光中的瞬间。
+### 5. updateAlbum 为全量修改：名称必填，介绍和封面显式传 null 表示清空；缺少介绍或封面字段时按请求体格式错误返回 INVALID_REQUEST_BODY，不修改时光中的瞬间。
+### 6. 列表卡片只返回封面签名地址 coverUrl，不返回封面文件 ID；coverUrl 使用对应图片标识表示，断言该地址包含图片 ID。
 id: ALBUM-UPDATE
 module: album
 
@@ -42,7 +43,7 @@ tests:
         organizeMode: manual
         momentCount: 2
       detail: {success: true, name: "海边旅行", description: "新的介绍", cover: IMG2, momentCount: 2}
-      list: {items: [{id: AL1, name: "海边旅行", cover: IMG2}]}
+      list: {items: [{id: AL1, name: "海边旅行", coverUrl: IMG2}]}
 
   - name: shouldClearDescriptionAndCoverWhenOwnerSubmitsNull
     comment: 时光所有者清空介绍和封面时，保存时光信息，成功
@@ -85,6 +86,41 @@ tests:
     then:
       result: {success: false, error: INVALID_ARGUMENT}
       detail: {name: "旅行记录", description: "旧的介绍"}
+
+  - name: shouldRejectUpdateWhenDescriptionIsMissing
+    comment: 提交修改时光信息时缺少介绍字段，保存时光信息，失败
+    given:
+      user: A
+      albums: [{id: AL1, owner: A, name: "旅行记录", description: "旧的介绍", momentIds: []}]
+    steps:
+      - actor: A
+        action: updateAlbum
+        albumId: AL1
+        name: "海边旅行"
+        cover: null
+        as: result
+      - {actor: A, action: browseAlbumDetail, albumId: AL1, as: detail}
+    then:
+      result: {success: false, error: INVALID_REQUEST_BODY}
+      detail: {name: "旅行记录", description: "旧的介绍"}
+
+  - name: shouldRejectUpdateWhenCoverIsMissing
+    comment: 提交修改时光信息时缺少封面字段，保存时光信息，失败
+    given:
+      user: A
+      readyImages: [IMG1]
+      albums: [{id: AL1, owner: A, name: "旅行记录", description: "旧的介绍", cover: IMG1, momentIds: []}]
+    steps:
+      - actor: A
+        action: updateAlbum
+        albumId: AL1
+        name: "海边旅行"
+        description: "新的介绍"
+        as: result
+      - {actor: A, action: browseAlbumDetail, albumId: AL1, as: detail}
+    then:
+      result: {success: false, error: INVALID_REQUEST_BODY}
+      detail: {name: "旅行记录", description: "旧的介绍", cover: IMG1}
 
   - name: shouldRejectUpdateWhenReaderIsNotOwner
     comment: 非所有者修改他人时光信息时，保存时光信息，失败

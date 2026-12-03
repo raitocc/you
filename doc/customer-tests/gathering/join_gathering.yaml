@@ -8,6 +8,7 @@
 ### 3. 变量引用：as: <var> 保存当前步骤输出；$<var>.<field> 引用其字段值（如 $result.id）。
 ### 4. 断言视角：browse* 动作断言持久化后的可见结果，列表中的 ID 按展示顺序排列。
 ### 5. 邀请码预览只读取目标信息，确认加入后才建立成员关系；已是有效成员时不重复建立关系。
+### 6. 同行声明 status: ended 时邀请已关闭，声明 status: dissolved 时同行已解散；邀请关闭或已解散的同行不能通过邀请码预览或加入。
 id: GATHERING-JOIN
 module: gathering
 

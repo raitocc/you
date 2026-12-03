@@ -7,7 +7,7 @@
 #### - M1~M4：瞬间标识（author 为作者，未声明 status 时默认有效）。
 ### 3. 变量引用：as: <var> 保存当前步骤输出；$<var>.<field> 引用其字段值（如 $result.id）。
 ### 4. 断言视角：browse* 动作断言持久化后的可见结果，列表中的 ID 按展示顺序排列。
-### 5. 退出后成员关系失效，本人瞬间自动取消该同行关联，原瞬间和其他分享保留；创建者不能退出。
+### 5. 退出后成员关系失效，本人瞬间自动取消该同行关联，原瞬间和其他分享保留；创建者不能退出，退出也不幂等，已退出后再次退出返回 FORBIDDEN。
 id: GATHERING-LEAVE
 module: gathering
 
@@ -80,8 +80,8 @@ tests:
       list: {success: true, items: []}
       detail: {success: true, memberCount: 1}
 
-  - name: shouldKeepStateWhenMemberRetriesLeaving
-    comment: 同行成员已退出后再次选择退出时，退出同行，成功
+  - name: shouldRejectLeavingWhenMemberHasAlreadyLeft
+    comment: 同行成员已退出后再次选择退出时，退出同行，失败
     given:
       user: B
       gatherings: [{id: G1, creator: A, name: "旅行记录", members: [A, B]}]
@@ -91,7 +91,7 @@ tests:
       - {actor: A, action: browseGatheringMembers, gatheringId: G1, as: members}
     then:
       first: {success: true}
-      retry: {success: true}
+      retry: {success: false, error: FORBIDDEN}
       members: {success: true, userIds: [A]}
 
   - name: shouldRejectLeavingWhenUserIsNotMember
