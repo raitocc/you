@@ -117,21 +117,32 @@ tests:
 
 ## 记录
 
-| 功能             | 总数   | 通过   | 失败  |
-| ---------------- | ------ | ------ | ----- |
-| 发布瞬间         | 8      | 5      | 3     |
-| 编辑瞬间         | 5      | 5      | 0     |
-| 删除瞬间         | 4      | 3      | 1     |
-| 浏览自己的瞬间流 | 5      | 5      | 0     |
-| 浏览“与你有关”   | 5      | 5      | 0     |
-| 查看瞬间详情     | 7      | 6      | 1     |
-| **合计**         | **34** | **29** | **5** |
+| 模块           | 测试类 |    用例 |    通过 |  失败 |  错误 |        耗时 |
+| -------------- | -----: | ------: | ------: | ----: | ----: | ----------: |
+| album 相册     |      6 |      47 |      47 |     0 |     0 |      95.9 s |
+| circle 圈子    |     12 |      88 |      81 |     0 |     7 |     170.3 s |
+| gathering 同行 |     11 |      83 |      83 |     0 |     0 |     154.7 s |
+| media 媒体     |      2 |      16 |      16 |     0 |     0 |      27.3 s |
+| moment 瞬间    |      6 |      33 |      33 |     0 |     0 |      84.9 s |
+| user 用户      |      2 |      24 |      24 |     0 |     0 |      29.4 s |
+| **合计**       | **39** | **291** | **284** | **0** | **7** | **562.6 s** |
 
-| 失败用例                                                     | 实际结果                                                     |
-| ------------------------------------------------------------ | ------------------------------------------------------------ |
-| [纯图片发布 (line 36)](/D:/Files/Github/you/you-backend/src/test/java/com/you/youbackend/moment/CreateMomentCustomerTest.java:36) | 正文返回两个空格，预期为空字符串。                           |
-| [发布时关联同行并分享到两个圈子 (line 86)](/D:/Files/Github/you/you-backend/src/test/java/com/you/youbackend/moment/CreateMomentCustomerTest.java:86) | 同行里能查到瞬间，两个圈子的分享列表都没有该瞬间。           |
-| [有一个目标圈子不可用时发布 (line 122)](/D:/Files/Github/you/you-backend/src/test/java/com/you/youbackend/moment/CreateMomentCustomerTest.java:122) | 接口仍返回 `201`，作者列表出现了新瞬间，预期整次发布被拒绝。 |
-| [删除瞬间后关联引用失效 (line 18)](/D:/Files/Github/you/you-backend/src/test/java/com/you/youbackend/moment/DeleteMomentCustomerTest.java:18) | 各入口已隐藏被删除的瞬间，但数据库中的时光、同行和圈子引用仍有效。 |
-| [作者查看完整瞬间详情 (line 24)](/D:/Files/Github/you/you-backend/src/test/java/com/you/youbackend/moment/BrowseMomentDetailCustomerTest.java:24) | 图文正常返回，但缺少关联的同行、圈子，以及编辑、删除和分享的权限信息。 |
+### 失败明细
 
+|    # | 测试类                    | 用例                                                   |
+| ---: | ------------------------- | ------------------------------------------------------ |
+|    1 | BrowseCirclesCustomerTest | shouldReturnEmptyListWhenUserHasNoJoinedCircle         |
+|    2 | BrowseCirclesCustomerTest | shouldRejectBrowsingCircleSharesWhenUserIsNotMember    |
+|    3 | CreateCircleCustomerTest  | shouldRejectCreationWhenNameIsBlank                    |
+|    4 | CreateCircleCustomerTest  | shouldRejectCreationWhenAvatarIsUnusable               |
+|    5 | JoinCircleCustomerTest    | shouldPreviewTargetWithoutJoiningWhenInviteCodeIsValid |
+|    6 | JoinCircleCustomerTest    | shouldRejectPreviewWhenInviteCodeDoesNotExist          |
+|    7 | JoinCircleCustomerTest    | shouldRejectJoiningWhenUserIsRestricted                |
+
+七个错误是同一个根因，SQL 只有一条
+
+```sql
+SELECT ... FROM circle WHERE id IN ( ) AND deleted_at IS NULL
+```
+
+`you-backend/src/main/java/com/you/youbackend/circle/service/CircleService.java:979` 的 `convertToSummaryResponses` 在成员列表为空时没短路，把空集合交给 `circleMapper.selectByIds`，MyBatis-Plus 拼出空 `IN ( )`，MySQL 判语法错误。同文件 749、751 行都有 `isEmpty()` 保护，这里漏了。

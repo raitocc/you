@@ -977,6 +977,9 @@ public class CircleService {
      * @return 与入参一一对应的摘要列表；头像未设置或失效时回落默认头像
      */
     private List<CircleSummaryResponse> convertToSummaryResponses(List<CircleMember> memberships) {
+        if (memberships == null || memberships.isEmpty()) {
+            return List.of();
+        }
         // 1. 批量读圈子主记录；解散会同步结束成员关系，主记录缺失属数据异常，大声失败。
         Map<UUID, Circle> circles = circleMapper.selectByIds(
                         memberships.stream().map(CircleMember::getCircleId).toList())
